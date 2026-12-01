@@ -1,0 +1,54 @@
+# Local stack:
+#
+#   cp .env.example .env        # then fill in HSA_MASTER_KEYS
+#   docker compose up -d --build
+#   docker compose exec api /hsa-api create-admin --username you --display-name "You"
+#
+# http://localhost:8090/hsa/  (set COOKIE_SECURE=false in .env for plain http)
+
+services:
+  api:
+    build: ./api-go
+    environment:
+      DB_PATH: /var/lib/hsa/hsa.db
+      HSA_DIR: /data/hsa
+      OCR_SERVICE_URL: http://worker:8000
+      HSA_MASTER_KEYS: ${HSA_MASTER_KEYS:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OUTBOUND_ALLOW_HOSTS: ${OUTBOUND_ALLOW_HOSTS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      FORWARDED_HOPS: "1"
+      TIMEZONE: ${TIMEZONE:-UTC}
+      REFINE_WINDOW: ${REFINE_WINDOW:-01:00-06:00}
+      HSA_DEMO: ${HSA_DEMO:-false}
+    volumes:
+      - hsa-db:/var/lib/hsa
+      - hsa-receipts:/data/hsa
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  worker:
+    build: ./service-ocr
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "${WEB_PORT:-8090}:8080"
+    depends_on: [api]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+volumes:
+  hsa-db:
+  hsa-receipts:

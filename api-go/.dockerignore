@@ -1,0 +1,4 @@
+*.db
+*.db-*
+*_test.go
+README.md

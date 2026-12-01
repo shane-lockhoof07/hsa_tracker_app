@@ -1,0 +1,58 @@
+# The receipt-reading worker: stateless, holds no keys (the API sends one per
+# call), reachable only from the API, and able to reach only public HTTPS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  namespace: hsa-app
+spec:
+  type: ClusterIP
+  selector: { app: worker }
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: hsa-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: localhost:32000/hsa-worker:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          env:
+            - { name: HOME, value: /tmp }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: { memory: 128Mi, cpu: 25m }
+            # Decoding a large phone photo or a PDF page takes real memory.
+            limits: { memory: 768Mi, cpu: "1" }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }

@@ -1,0 +1,190 @@
+# The public demo, meant to be exposed through a tunnel (e.g. Cloudflare
+# Tunnel). Deliberately unlike the real deployment:
+# - its own namespace, and NO Secret: no API keys, no master key;
+# - no worker: readings are canned, so no model is ever called;
+# - throwaway storage (emptyDir): everything resets with the pod, and nightly;
+# - the API reaches nothing outside the namespace; the frontend accepts
+#   traffic only from the tunnel connector.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hsa-demo
+  labels:
+    kubernetes.io/metadata.name: hsa-demo
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: hsa-demo
+spec:
+  type: ClusterIP
+  selector: { app: api }
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: hsa-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: localhost:32000/hsa-api:demo
+          imagePullPolicy: Always
+          args: ["serve"]
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          env:
+            - { name: HSA_DEMO, value: "true" }
+            - { name: DB_PATH, value: /var/lib/hsa/hsa.db }
+            - { name: HSA_DIR, value: /data/hsa }
+            - { name: FORWARDED_HOPS, value: "2" }
+            - { name: COOKIE_SECURE, value: "true" }
+            - { name: SNAPSHOTS_ENABLED, value: "false" }
+          volumeMounts:
+            - { name: db, mountPath: /var/lib/hsa }
+            - { name: receipts, mountPath: /data/hsa }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 8080 }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: { memory: 64Mi, cpu: 25m }
+            limits: { memory: 256Mi, cpu: 300m }
+      volumes:
+        - name: db
+          emptyDir: { sizeLimit: 64Mi }
+        - name: receipts
+          emptyDir: { sizeLimit: 256Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: hsa-demo
+spec:
+  type: ClusterIP
+  selector: { app: frontend }
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: hsa-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: frontend }
+  template:
+    metadata:
+      labels: { app: frontend }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: frontend
+          image: localhost:32000/hsa-frontend:demo
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 64Mi, cpu: 200m }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: hsa-demo
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend
+  namespace: hsa-demo
+spec:
+  podSelector:
+    matchLabels: { app: frontend }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only the tunnel connector, whose namespace carries this label.
+    - from:
+        - namespaceSelector: { matchLabels: { hsa.example/role: tunnel } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector: { matchLabels: { app: api } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+  namespace: hsa-demo
+spec:
+  podSelector:
+    matchLabels: { app: api }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: frontend } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+  # No egress at all: the demo API never needs the network.
+  egress: []

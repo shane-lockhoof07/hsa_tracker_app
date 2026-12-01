@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api-go/go.mod
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test ./...
+
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: service-ocr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (hash-locked)
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install pytest pytest-asyncio
+      - run: pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render and validate
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w registry.k8s.io/kustomize/kustomize:v5.4.3 \
+            build deploy/k8s/base > base.yaml
+          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -summary /w/base.yaml /w/deploy/k8s/demo/demo.yaml
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
+            detect --source /repo --redact --verbose
+      # gitleaks' rules have missed Anthropic keys before; check for them
+      # directly in every commit. Test fixtures are marked gitleaks:allow.
+      - name: Provider key prefixes (full history)
+        run: |
+          if git log -p --all | grep -E 'sk-ant-[A-Za-z0-9]{2,}-[A-Za-z0-9_-]{20,}' | grep -v 'gitleaks:allow' | grep -v 'FAKE'; then
+            echo "A provider key appears in the history"; exit 1
+          fi

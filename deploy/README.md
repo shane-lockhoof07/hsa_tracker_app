@@ -1,0 +1,63 @@
+# Deploying
+
+The manifests target a single-node **k3s** cluster with its stock Traefik
+ingress and `local-path` storage. Any Kubernetes with an ingress controller and
+a ReadWriteOnce storage class will do with small changes.
+
+```
+deploy/
+├── k8s/base/              namespace, volumes, network policies, api, worker, frontend + ingress, backup
+├── k8s/demo/demo.yaml     the public demo: own namespace, no Secret, no worker, throwaway storage
+├── k8s/secrets.example.yaml   the one Secret's shape (create it by hand, or keep it encrypted)
+└── k8s-update.sh          build, push to a local registry, apply, roll out
+```
+
+## First deploy
+
+1. `kubectl apply -f deploy/k8s/base/namespace.yaml`, then create the Secret as
+   shown in `k8s/secrets.example.yaml`.
+2. Write an overlay (below), or use the base as-is on `hsa.example.com`.
+3. On the node: `deploy/k8s-update.sh --overlay ../my-config/hsa/overlay`
+4. `kubectl exec -it deployment/api -n hsa-app -- /hsa-api create-admin --username alice --display-name "Alice"`
+5. Set the database volume to `Retain` (the command is in `k8s/base/storage.yaml`).
+6. For offsite backups, create the `rclone-config` Secret (see `k8s/base/backup.yaml`).
+
+## Your overlay
+
+Keep it outside this repo; it is where your hostnames and paths live.
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../hsa-app/deploy/k8s/base        # path to this repo's base
+patches:
+  - target: { kind: Ingress, name: hsa }
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: hsa.home.example
+  # Receipts on a fixed disk instead of a dynamic volume.
+  - target: { kind: PersistentVolumeClaim, name: hsa-receipts }
+    patch: |-
+      - op: add
+        path: /spec/volumeName
+        value: hsa-receipts-pv
+```
+
+…plus a `PersistentVolume` named `hsa-receipts-pv` with a `hostPath` of your
+choice. A `hostPath` isn't re-owned by Kubernetes: make it writable by uid
+65532 (`chown -R 65532:65532 <dir>`).
+
+A **local model** (Ollama on another machine): add its host to the API's
+`OUTBOUND_ALLOW_HOSTS` and give the **worker** an egress rule to it.
+
+`k8s-update.sh` renders with `--load-restrictor=LoadRestrictionsNone`, because
+the overlay lives outside this repo.
+
+## Backups
+
+The API writes a consistent database snapshot to `<receipts>/_db/` every night
+at 02:00 (deployment time zone) and keeps 14; the backup CronJob syncs the whole
+receipts volume to an encrypted rclone remote at 02:30. Keep the
+`hsa_master_keys` value and both crypt passwords somewhere outside that remote.

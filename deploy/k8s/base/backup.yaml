@@ -1,0 +1,243 @@
+# Nightly encrypted offsite backup of the receipts (and the database
+# snapshots the API writes into _db/) with rclone.
+#
+# Receipts are medical and financial detail, so the remote is an rclone crypt
+# remote: nothing readable lands in the cloud account. Keep both crypt
+# passwords somewhere outside that account; without them the backup is
+# unrecoverable.
+#
+# SETUP: create the rclone-config Secret yourself (it is deliberately not in
+# this file, so an apply can never overwrite working credentials with
+# placeholders):
+#
+#   kubectl create secret generic rclone-config -n hsa-app #     --from-file=rclone.conf="$(rclone config file | tail -1)"
+#
+# Two remotes are expected: [gdrive] (or any backend) holding the token, and
+# the crypt remote [gdrive-crypt] on top of it. Superseded versions go to
+# _archive/ on the same remote (rclone requires --backup-dir there).
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: hsa-backup
+  namespace: hsa-app
+spec:
+  # Daily at 02:30, after the API's 02:00 database snapshot.
+  schedule: "30 2 * * *"
+  timeZone: UTC
+  # If a run is still going when the next fires, skip rather than stack two
+  # rclone processes against the same drives.
+  concurrencyPolicy: Forbid
+  # A missed window (Pi powered off) should just wait for tomorrow.
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # Three attempts, then leave the Job in a failed state so it is visible
+      # in `kubectl get jobs -n hsa-app` rather than retrying forever.
+      backoffLimit: 3
+      template:
+        metadata:
+          labels: { app: hsa-backup }
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          securityContext:
+            # The API's uid, so it can read the files the API writes (0600).
+            # The source mount is read-only anyway.
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            # Secret/ConfigMap volumes are owned by root:fsGroup; without this
+            # rclone.conf is unreadable and every run fails at "cannot reach".
+            fsGroup: 65532
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: backup
+              image: rclone/rclone:1.71@sha256:3103526c506266a9ecdf064efe99bf3677d92ef6407af124d8c56b4f49cbaa51
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              command: ["/bin/sh", "-e", "/scripts/backup.sh"]
+              env:
+                # Not the Secret mount directly. rclone refreshes the Google
+                # OAuth token and writes it back to the config file; the Secret
+                # is mounted read-only, so pointing at it makes every run log
+                # "Failed to save config after 10 tries ... read-only file
+                # system". The script copies the Secret here first, into an
+                # emptyDir, so the write-back succeeds.
+                #
+                # The refreshed token is then discarded with the pod. That is
+                # fine -- Google refresh tokens are long-lived, and the copy
+                # keeps a failed *access* token refresh from breaking a run.
+                - name: RCLONE_CONFIG
+                  value: /rclone/rclone.conf
+                - name: RCLONE_CONFIG_SRC
+                  value: /config/rclone.conf
+                - name: SRC
+                  value: /data/hsa
+                - name: DEST
+                  value: "gdrive-crypt:"
+                # Must be a path on the SAME remote as DEST -- rclone rejects a
+                # --backup-dir on a different remote ("parameter to --backup-dir
+                # has to be on the same remote as destination"). This previously
+                # pointed at gdrive-crypt-archive:, a separate remote, which
+                # made every sync fail outright.
+                - name: ARCHIVE
+                  value: "gdrive-crypt:_archive"
+                - name: ARCHIVE_RETENTION_DAYS
+                  value: "30"
+                # rclone's cache and logs, off the read-only root.
+                - name: HOME
+                  value: /tmp
+                - name: XDG_CACHE_HOME
+                  value: /tmp
+              volumeMounts:
+                - name: hsa-storage
+                  mountPath: /data/hsa
+                  readOnly: true
+                - name: rclone-config
+                  mountPath: /config
+                  readOnly: true
+                # Writable scratch for the config copy; see RCLONE_CONFIG above.
+                - name: rclone-writable
+                  mountPath: /rclone
+                - name: backup-script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "200m"
+          volumes:
+            - name: hsa-storage
+              persistentVolumeClaim:
+                claimName: hsa-receipts
+            - name: rclone-config
+              secret:
+                secretName: rclone-config
+                # 0440, not 0400: the file is owned root:fsGroup, so the pod reads
+                # it via the group bit. 0400 would be root-only.
+                defaultMode: 0440
+            - name: backup-script
+              configMap:
+                name: backup-script
+                defaultMode: 0555
+            # Holds the writable copy of rclone.conf. Memory-backed so the
+            # OAuth token never lands on disk.
+            - name: rclone-writable
+              emptyDir:
+                medium: Memory
+                sizeLimit: 1Mi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-script
+  namespace: hsa-app
+data:
+  backup.sh: |
+    #!/bin/sh
+    set -eu
+
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] HSA receipt backup starting"
+    echo "  source:      ${SRC}"
+    echo "  destination: ${DEST} (encrypted)"
+
+    # Copy the read-only Secret into the writable emptyDir rclone points at, so
+    # it can persist a refreshed OAuth token instead of failing the write-back.
+    # See the RCLONE_CONFIG comments in the CronJob spec.
+    cp "${RCLONE_CONFIG_SRC}" "${RCLONE_CONFIG}"
+    chmod 600 "${RCLONE_CONFIG}"
+
+    # Guard: refuse to sync from an empty or missing source.
+    #
+    # `rclone sync` makes the destination match the source, so syncing from an
+    # empty directory DELETES the entire backup. That is a live risk when the
+    # receipts live on a host path: if that disk isn't mounted, or the
+    # directory is empty for any reason, an unguarded sync would silently
+    # wipe the remote. Bail out instead -- a skipped backup is recoverable, a
+    # destroyed one is not.
+    if [ ! -d "${SRC}" ]; then
+        echo "ERROR: source directory ${SRC} does not exist -- refusing to sync" >&2
+        exit 1
+    fi
+
+    file_count=$(find "${SRC}" -type f 2>/dev/null | wc -l | tr -d " ")
+    if [ "${file_count}" -eq 0 ]; then
+        echo "ERROR: source ${SRC} contains no files -- refusing to sync" >&2
+        echo "  A sync from an empty source would delete the remote backup." >&2
+        echo "  If there are genuinely no receipts yet, this is expected;" >&2
+        echo "  otherwise check that the receipts volume is mounted." >&2
+        exit 1
+    fi
+
+    echo "  ${file_count} file(s) to back up"
+
+    # Verify the crypt remote resolves before syncing, so a bad or placeholder
+    # config fails with a clear message rather than a partial transfer.
+    if ! rclone lsd "${DEST}" >/dev/null 2>&1; then
+        echo "ERROR: cannot reach ${DEST}" >&2
+        echo "  Check the rclone-config Secret (see the top of backup.yaml)." >&2
+        exit 1
+    fi
+
+    # sync (not copy) so deletions propagate, made safe by the guard above.
+    # --backup-dir diverts anything deleted or overwritten into a dated folder
+    # instead of destroying it, so a bad local delete stays recoverable even
+    # after it has replicated to the remote.
+    # The archive lives under ${DEST} (rclone requires --backup-dir on the same
+    # remote), so it must be excluded -- otherwise sync sees _archive/ as remote
+    # content with no local counterpart and deletes the very versions it just
+    # saved. The exclude also keeps the prune below from fighting the sync.
+    rclone sync "${SRC}" "${DEST}" \
+        --backup-dir "${ARCHIVE}/$(date +%Y-%m-%d)" \
+        --exclude "/_archive/**" \
+        --transfers 4 \
+        --checkers 8 \
+        --log-level INFO \
+        --stats 30s \
+        --stats-one-line
+
+    # Prune archived versions older than 30 days. Without this the archive grows
+    # without bound. Failure here must not fail the backup itself -- the sync
+    # above already succeeded, and that is the part that matters.
+    # Nothing has been superseded yet on a fresh backup, so _archive/ does not
+    # exist and rclone would log three "directory not found" ERRORs. That is the
+    # healthy steady state for a backup where nothing has changed -- skip
+    # quietly rather than train the eye to ignore red lines.
+    if ! rclone lsd "${ARCHIVE}" >/dev/null 2>&1; then
+        echo "No archive directory yet -- nothing to prune"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${file_count} file(s)"
+        exit 0
+    fi
+
+    # Delete first, tidy directories second.
+    #
+    # --rmdirs on the delete itself makes rclone try to remove every directory
+    # it walks, including ones still holding archived files younger than the
+    # retention window -- logging "directory not empty" ERRORs on every run that
+    # has any recent archive content. Splitting the two means rmdirs only ever
+    # sees directories the delete actually emptied.
+    echo "Pruning archived versions older than ${ARCHIVE_RETENTION_DAYS} days"
+    if ! rclone delete "${ARCHIVE}" \
+            --min-age "${ARCHIVE_RETENTION_DAYS}d" \
+            --log-level INFO; then
+        echo "WARNING: archive prune failed; backup itself succeeded" >&2
+    fi
+
+    # Best-effort tidy of directories left empty by the prune. Non-empty ones
+    # are expected, so this is quiet by design.
+    rclone rmdirs "${ARCHIVE}" --leave-root >/dev/null 2>&1 || true
+
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${file_count} file(s)"

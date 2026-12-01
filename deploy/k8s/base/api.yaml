@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: hsa-app
+spec:
+  # Never exposed directly: the frontend's nginx proxies /hsa/api to it.
+  type: ClusterIP
+  selector: { app: api }
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: hsa-app
+spec:
+  # Exactly one: SQLite has one writer, and the job worker and snapshots
+  # assume they are alone. Recreate, so two never open the file across a
+  # rollout.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: localhost:32000/hsa-api:latest
+          imagePullPolicy: Always
+          args: ["serve"]
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          env:
+            - { name: DB_PATH, value: /var/lib/hsa/hsa.db }
+            - { name: HSA_DIR, value: /data/hsa }
+            - { name: OCR_SERVICE_URL, value: "http://worker:8000" }
+            # The ingress and the frontend nginx each append one
+            # X-Forwarded-For entry: the client is two from the end.
+            - { name: FORWARDED_HOPS, value: "2" }
+            - { name: COOKIE_SECURE, value: "true" }
+            # The overnight pass's starting schedule; the admin UI overrides it.
+            - { name: REFINE_WINDOW, value: "01:00-06:00" }
+            - { name: TIMEZONE, value: "UTC" }
+            # Private hosts the API may call (e.g. a LAN model server). The
+            # worker's NetworkPolicy must allow them too.
+            - { name: OUTBOUND_ALLOW_HOSTS, value: "" }
+            - name: HSA_MASTER_KEYS
+              valueFrom:
+                secretKeyRef: { name: hsa-api-credentials, key: hsa_master_keys, optional: true }
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef: { name: hsa-api-credentials, key: anthropic_api_key, optional: true }
+          volumeMounts:
+            - { name: db, mountPath: /var/lib/hsa }
+            - { name: receipts, mountPath: /data/hsa }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/health, port: 8080 }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests: { memory: 64Mi, cpu: 25m }
+            limits: { memory: 256Mi, cpu: 500m }
+      volumes:
+        - name: db
+          persistentVolumeClaim: { claimName: hsa-db }
+        - name: receipts
+          persistentVolumeClaim: { claimName: hsa-receipts }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
