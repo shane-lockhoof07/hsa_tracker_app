@@ -15,6 +15,7 @@ import main
 from worker import images, receipt
 from worker.anthropic_provider import FALLBACK_BETA, AnthropicProvider
 from worker.base import ProviderError, Usage, VisionResult
+from worker.model_hub import ModelHubProvider
 from worker.openai_compat import OpenAICompatibleProvider
 from worker.tesseract_provider import parse_text
 
@@ -128,6 +129,76 @@ async def test_openai_compatible_gets_an_image_and_a_schema():
     assert out["result"]["hsa_status"] == "Partially" and out["usage"]["input_tokens"] == 50
 
 
+def hub(cap, priority="bulk"):
+    return ModelHubProvider("http://api.model-hub.svc.cluster.local:8080/", "mh_fake", priority=priority,
+                            http_client=httpx.AsyncClient(transport=httpx.MockTransport(cap)))
+
+
+OK_REPLY = {"model": "qwen3.5:9b", "choices": [{"message": {"content": json.dumps(TOOL_INPUT)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 20}}
+
+
+async def test_model_hub_queues_with_priority_and_no_thinking_at_low_effort():
+    cap = Capture(body=OK_REPLY)
+    spec = {"kind": "model_hub", "model": "qwen3.5:9b", "effort": "low"}
+    out = await receipt.read(spec, png(), provider=hub(cap, "interactive"))
+    req = cap.requests[0]
+    sent = json.loads(req.content)
+    assert str(req.url) == "http://api.model-hub.svc.cluster.local:8080/v1/chat/completions"
+    assert req.headers["authorization"] == "Bearer mh_fake"
+    assert req.headers["x-model-hub-priority"] == "interactive" and req.headers["x-model-hub-kind"] == "read_receipt"
+    assert sent["reasoning_effort"] == "none" and sent["max_tokens"] == 4096
+    assert sent["response_format"]["type"] == "json_schema"
+    assert out["result"]["hsa_status"] == "Partially"
+
+
+async def test_model_hub_thinking_gets_room_and_bad_priorities_are_bulk():
+    cap = Capture(body=OK_REPLY)
+    await receipt.read({"kind": "model_hub", "model": "qwen3.5:35b", "effort": "max"}, png(), provider=hub(cap, "now!"))
+    sent = json.loads(cap.requests[0].content)
+    assert sent["reasoning_effort"] == "high" and sent["max_tokens"] >= 16384
+    assert cap.requests[0].headers["x-model-hub-priority"] == "bulk"
+    cap = Capture(body=OK_REPLY)
+    await receipt.read({"kind": "model_hub", "model": "qwen3.5:9b"}, png(), provider=hub(cap))
+    assert "reasoning_effort" not in json.loads(cap.requests[0].content)
+
+
+@pytest.mark.parametrize("status,cls", [(504, "queue_busy"), (503, "queue_busy"), (404, "model_not_found"),
+                                        (401, "auth"), (502, "server_error")])
+async def test_model_hub_errors(status, cls):
+    with pytest.raises(ProviderError) as e:
+        await receipt.read({"kind": "model_hub", "model": "m"}, png(), provider=hub(Capture(status=status, body={})))
+    assert e.value.error_class == cls
+
+
+async def test_model_hub_wait_running_out_is_busy_not_broken():
+    def slow(req):
+        raise httpx.ReadTimeout("queued too long", request=req)
+
+    with pytest.raises(ProviderError) as e:
+        await receipt.read({"kind": "model_hub", "model": "m"}, png(), provider=hub(slow))
+    assert e.value.error_class == "queue_busy"
+
+
+async def test_model_hub_test_lists_models_without_running_one():
+    cap = Capture(body={"object": "list", "data": [{"id": "qwen3.5:9b"}, {"id": "nomic-embed-text:latest"}]})
+    p = hub(cap)
+    await p.test("qwen3.5:9b")
+    await p.test("nomic-embed-text")
+    with pytest.raises(ProviderError) as e:
+        await p.test("llama9:400b")
+    assert e.value.error_class == "model_not_found"
+    assert {r.method for r in cap.requests} == {"GET"} and str(cap.requests[0].url).endswith("/v1/models")
+
+
+def test_model_hub_specs_need_a_url_and_token():
+    for bad in [{"kind": "model_hub", "api_key": "t"}, {"kind": "model_hub", "base_url": "http://h"}]:
+        with pytest.raises(ProviderError):
+            receipt.make_provider(bad)
+    p = receipt.make_provider({"kind": "model_hub", "base_url": "http://h:8080", "api_key": "t", "priority": "interactive"})
+    assert p.kind == "model_hub" and p.timeout.read == 300.0
+
+
 # --------------------------------------------------------------- reading --
 
 class FakeProvider:
@@ -174,6 +245,8 @@ def test_http_read_and_error_mapping(monkeypatch):
     async def fake_read(spec, data):
         if spec["model"] == "refuse":
             raise ProviderError("refused")
+        if spec["model"] == "busy":
+            raise ProviderError("queue_busy")
         if spec["model"] == "down":
             raise ProviderError("network", "details with " + KEY)
         return {"result": {"vendor": "x"}, "usage": {}, "model": spec["model"], "prompt_version": "v"}
@@ -187,6 +260,8 @@ def test_http_read_and_error_mapping(monkeypatch):
     assert down.status_code == 502 and down.json() == {"error_class": "network"} and KEY not in down.text
     assert client.post("/v1/read", files=files, data={"spec": "not json"}).status_code == 400
     assert client.post("/v1/read", files=files, data={"spec": json.dumps({"kind": "evil"})}).status_code == 400
+    busy = client.post("/v1/read", files=files, data={"spec": json.dumps({"kind": "model_hub", "model": "busy"})})
+    assert busy.status_code == 503 and busy.json() == {"error_class": "queue_busy"}
 
 
 def test_no_docs_endpoints_and_health():

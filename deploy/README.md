@@ -49,8 +49,14 @@ patches:
 choice. A `hostPath` isn't re-owned by Kubernetes: make it writable by uid
 65532 (`chown -R 65532:65532 <dir>`).
 
-A **local model** (Ollama on another machine): add its host to the API's
-`OUTBOUND_ALLOW_HOSTS` and give the **worker** an egress rule to it.
+**model-hub** (the home GPU queue) works with the base as-is: the namespace
+label, the worker's egress rule and `OUTBOUND_ALLOW_HOSTS` are already set.
+If your overlay replaces `OUTBOUND_ALLOW_HOSTS`, keep
+`api.model-hub.svc.cluster.local` in it. Then add the provider in the UI
+([docs/ai-routing.md](../docs/ai-routing.md#local-models-through-model-hub)).
+
+Any **other local model** (Ollama on another machine): add its host to the
+API's `OUTBOUND_ALLOW_HOSTS` and give the **worker** an egress rule to it.
 
 `k8s-update.sh` renders with `--load-restrictor=LoadRestrictionsNone`, because
 the overlay lives outside this repo.

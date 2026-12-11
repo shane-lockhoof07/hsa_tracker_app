@@ -24,6 +24,18 @@ const (
 	KindAnthropic = "anthropic"
 	KindOpenAI    = "openai_compatible"
 	KindTesseract = "tesseract"
+	// KindModelHub is the home GPU queue (model-hub): local models, run one
+	// at a time, through its OpenAI-compatible endpoint. The key is the app
+	// token from `model-hub client-add hsa --role app`.
+	KindModelHub = "model_hub"
+
+	// ModelHubURL is model-hub inside the cluster, used when a model_hub
+	// provider is saved without a base URL.
+	ModelHubURL = "http://api.model-hub.svc.cluster.local:8080"
+
+	// Queue priorities for model-hub: a person is waiting, or not.
+	PriorityInteractive = "interactive"
+	PriorityBulk        = "bulk"
 
 	FastThenRefine = "fast_then_refine"
 	StrongOnly     = "strong_only"
@@ -59,7 +71,12 @@ var Routes = map[string]RouteDefaults{
 }
 
 func ValidPolicy(p string) bool { return p == FastThenRefine || p == StrongOnly || p == FastOnly }
-func ValidKind(k string) bool   { return k == KindAnthropic || k == KindOpenAI || k == KindTesseract }
+func ValidKind(k string) bool {
+	return k == KindAnthropic || k == KindOpenAI || k == KindTesseract || k == KindModelHub
+}
+
+// NeedsKey: providers that refuse to work without a key (or token).
+func NeedsKey(k string) bool { return k == KindAnthropic || k == KindModelHub }
 func ValidEffort(e string) bool {
 	return e == "" || e == "low" || e == "medium" || e == "high" || e == "xhigh" || e == "max"
 }
@@ -131,6 +148,9 @@ type Spec struct {
 	Model    string `json:"model"`
 	Effort   string `json:"effort,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Priority is model-hub's queue priority (interactive | bulk); the
+	// runner sets it from whether a person is waiting.
+	Priority string `json:"priority,omitempty"`
 	// Not sent:
 	ProviderID   *int64 `json:"-"`
 	ProviderName string `json:"-"`
@@ -205,6 +225,9 @@ type ProviderInput struct {
 func CheckBaseURL(ctx context.Context, kind, raw string) (string, error) {
 	if kind == KindTesseract {
 		return "", nil
+	}
+	if raw == "" && kind == KindModelHub {
+		raw = ModelHubURL
 	}
 	if raw == "" {
 		if kind == KindOpenAI {
@@ -367,7 +390,7 @@ func (s *Store) Resolve(ctx context.Context, route, tier string) (Spec, error) {
 		if err != nil {
 			return Spec{}, fmt.Errorf("provider %s: %w", p.Name, err)
 		}
-		if p.Kind == KindAnthropic && key == "" {
+		if NeedsKey(p.Kind) && key == "" {
 			return Spec{}, fmt.Errorf("provider %s has no key", p.Name)
 		}
 		return Spec{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: key, Model: model, Effort: effort, Fallback: fallback,

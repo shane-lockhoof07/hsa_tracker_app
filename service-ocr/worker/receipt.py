@@ -13,6 +13,7 @@ from qualification import log_classification, summarize_qualification
 from worker import images
 from worker.anthropic_provider import AnthropicProvider
 from worker.base import ProviderError, VisionRequest
+from worker.model_hub import ModelHubProvider
 from worker.openai_compat import OpenAICompatibleProvider
 from worker.tesseract_provider import TesseractProvider
 
@@ -99,6 +100,12 @@ def make_provider(spec: dict):
         if not spec.get("base_url"):
             raise ProviderError("no_base_url")
         return OpenAICompatibleProvider(spec["base_url"], spec.get("api_key") or None)
+    if kind == "model_hub":
+        if not spec.get("base_url"):
+            raise ProviderError("no_base_url")
+        if not spec.get("api_key"):
+            raise ProviderError("no_key")
+        return ModelHubProvider(spec["base_url"], spec["api_key"], priority=spec.get("priority") or "bulk")
     if kind == "tesseract":
         return TesseractProvider()
     raise ProviderError("unknown_provider")

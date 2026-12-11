@@ -4,6 +4,9 @@ metadata:
   name: hsa-app
   labels:
     kubernetes.io/metadata.name: hsa-app
+    # model-hub (the home GPU queue) only accepts traffic from labelled
+    # namespaces. Harmless where model-hub isn't installed.
+    model-hub.client: "true"
     # Pod Security "restricted": no root, no privilege escalation, no extra
     # capabilities, no host access. Every pod here meets it.
     pod-security.kubernetes.io/enforce: restricted

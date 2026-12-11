@@ -26,12 +26,14 @@
           <v-text-field v-model="np.name" label="Name" density="compact" hide-details style="max-width: 160px" />
           <v-select v-model="np.kind" :items="kinds" item-title="label" item-value="value" density="compact" hide-details style="max-width: 230px" />
           <v-text-field v-if="np.kind === 'openai_compatible'" v-model="np.base_url" label="Base URL, e.g. https://api.openai.com/v1" density="compact" hide-details />
-          <v-text-field v-if="np.kind !== 'tesseract'" v-model="np.api_key" label="API key" type="password" autocomplete="off" density="compact" hide-details />
+          <v-text-field v-if="np.kind === 'model_hub'" v-model="np.base_url" label="Base URL (blank: in-cluster model-hub)" density="compact" hide-details />
+          <v-text-field v-if="np.kind !== 'tesseract'" v-model="np.api_key" :label="np.kind === 'model_hub' ? 'App token (mh_…)' : 'API key'" type="password" autocomplete="off" density="compact" hide-details />
           <v-btn type="submit" :disabled="!np.name">Add</v-btn>
         </v-form>
         <div class="text-caption mt-2">
           Keys are stored encrypted and never shown again. A local model (Ollama on your network) needs its host in
-          the server's OUTBOUND_ALLOW_HOSTS.
+          the server's OUTBOUND_ALLOW_HOSTS. For model-hub, make a token with
+          <code>model-hub client-add hsa --role app</code>; its models run one at a time on the home GPU.
         </div>
       </v-card-text>
     </v-card>
@@ -112,6 +114,7 @@ const emit = defineEmits(["message"]);
 
 const kinds = [
   { label: "Anthropic", value: "anthropic" },
+  { label: "model-hub (home GPU queue)", value: "model_hub" },
   { label: "OpenAI-compatible (incl. local)", value: "openai_compatible" },
   { label: "Basic OCR (Tesseract, no AI)", value: "tesseract" },
 ];
@@ -178,7 +181,7 @@ async function load() {
 
 const create = () => run(async () => {
   const body = { name: np.name.trim(), kind: np.kind };
-  if (np.kind === "openai_compatible") body.base_url = np.base_url.trim();
+  if (np.kind === "openai_compatible" || np.kind === "model_hub") body.base_url = np.base_url.trim();
   if (np.kind !== "tesseract" && np.api_key) body.api_key = np.api_key;
   await api.createProvider(body);
   Object.assign(np, { name: "", base_url: "", api_key: "" });
@@ -194,7 +197,8 @@ const remove = (p) => run(async () => {
   await load();
 }, "Deleted.");
 const test = (p) => run(async () => {
-  const model = p.kind === "tesseract" ? "" : prompt(`Model to test on ${p.name}`, p.kind === "anthropic" ? "claude-haiku-5-5" : "");
+  const suggested = { anthropic: "claude-haiku-5-5", model_hub: "qwen3.5:9b" }[p.kind] || "";
+  const model = p.kind === "tesseract" ? "" : prompt(`Model to test on ${p.name}`, suggested);
   if (model === null) return;
   const r = await api.testProvider(p.id, model);
   emit("message", r.ok ? `${p.name}: works.` : `${p.name}: failed (${r.error_class}).`, r.ok ? "success" : "error");

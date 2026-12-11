@@ -68,3 +68,66 @@ func TestSchemaRejectsBadRows(t *testing.T) {
 		}
 	}
 }
+
+// 0005 rebuilds ai_providers to allow model_hub. Routes and calls point at
+// providers with ON DELETE SET NULL: the rebuild must not unset them.
+func TestModelHubMigrationKeepsProviderLinks(t *testing.T) {
+	ctx := context.Background()
+	conn, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := MigrateTo(ctx, conn, 4); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO ai_providers (id, name, kind, api_key_ciphertext, key_last4, created_at, updated_at)
+			VALUES (7, 'Anthropic', 'anthropic', 'v1:sealed', 'abcd', 'x', 'x')`,
+		`INSERT INTO ai_providers (id, name, kind, base_url, created_at, updated_at)
+			VALUES (9, 'LAN', 'openai_compatible', 'http://h/v1', 'x', 'x')`,
+		`INSERT INTO ai_routes (route, policy, fast_provider_id, strong_provider_id, updated_at)
+			VALUES ('read_receipt', 'fast_then_refine', 7, 9, 'x')`,
+		`INSERT INTO ai_calls (at, route, tier, provider_id, provider_kind, model, ok)
+			VALUES ('x', 'read_receipt', 'fast', 7, 'anthropic', 'm', 1)`,
+	} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	var fast, strong, call int
+	var sealed string
+	conn.QueryRow(`SELECT fast_provider_id, strong_provider_id FROM ai_routes`).Scan(&fast, &strong)
+	conn.QueryRow(`SELECT provider_id FROM ai_calls`).Scan(&call)
+	conn.QueryRow(`SELECT api_key_ciphertext FROM ai_providers WHERE id = 7`).Scan(&sealed)
+	if fast != 7 || strong != 9 || call != 7 || sealed != "v1:sealed" {
+		t.Fatalf("links lost: fast=%d strong=%d call=%d key=%q", fast, strong, call, sealed)
+	}
+	if _, err := conn.Exec(`INSERT INTO ai_providers (name, kind, created_at, updated_at) VALUES ('GPU', 'model_hub', 'x', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO ai_providers (name, kind, created_at, updated_at) VALUES ('X', 'gpt', 'x', 'x')`); err == nil {
+		t.Fatal("unknown kinds are still refused")
+	}
+	// Deleting a provider still unsets the routes that used it.
+	if _, err := conn.Exec(`DELETE FROM ai_providers WHERE id = 9`); err != nil {
+		t.Fatal(err)
+	}
+	var gone *int
+	conn.QueryRow(`SELECT strong_provider_id FROM ai_routes`).Scan(&gone)
+	if gone != nil {
+		t.Fatal("the foreign key no longer points at ai_providers")
+	}
+	var fkErrors int
+	rows, _ := conn.Query(`PRAGMA foreign_key_check`)
+	for rows.Next() {
+		fkErrors++
+	}
+	rows.Close()
+	if fkErrors != 0 {
+		t.Fatalf("%d foreign key violations", fkErrors)
+	}
+}

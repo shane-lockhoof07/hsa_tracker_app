@@ -59,8 +59,9 @@ spec:
             - { name: REFINE_WINDOW, value: "01:00-06:00" }
             - { name: TIMEZONE, value: "UTC" }
             # Private hosts the API may call (e.g. a LAN model server). The
-            # worker's NetworkPolicy must allow them too.
-            - { name: OUTBOUND_ALLOW_HOSTS, value: "" }
+            # worker's NetworkPolicy must allow them too. model-hub (the home
+            # GPU queue) is allowed by default.
+            - { name: OUTBOUND_ALLOW_HOSTS, value: "api.model-hub.svc.cluster.local" }
             - name: HSA_MASTER_KEYS
               valueFrom:
                 secretKeyRef: { name: hsa-api-credentials, key: hsa_master_keys, optional: true }

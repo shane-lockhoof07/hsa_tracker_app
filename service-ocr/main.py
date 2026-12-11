@@ -23,6 +23,7 @@ from worker.base import ProviderError
 from worker.images import MAX_BYTES, BadUpload
 
 log = logging.getLogger("worker")
+KINDS = ("anthropic", "openai_compatible", "model_hub", "tesseract")
 app = FastAPI(title="hsa receipt worker", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -31,8 +32,8 @@ def _spec(raw: str) -> dict:
         spec = json.loads(raw)
     except ValueError as exc:
         raise BadUpload("spec is not JSON") from exc
-    if not isinstance(spec, dict) or spec.get("kind") not in ("anthropic", "openai_compatible", "tesseract"):
-        raise BadUpload("spec.kind must be anthropic, openai_compatible or tesseract")
+    if not isinstance(spec, dict) or spec.get("kind") not in KINDS:
+        raise BadUpload("spec.kind must be one of " + ", ".join(KINDS))
     if spec["kind"] != "tesseract" and not spec.get("model"):
         raise BadUpload("spec.model is required")
     return spec
@@ -40,7 +41,7 @@ def _spec(raw: str) -> dict:
 
 def _provider_error(exc: ProviderError) -> JSONResponse:
     # Short categories only: provider messages can echo request details.
-    status = 422 if exc.error_class in ("refused", "no_reading") else 502
+    status = 422 if exc.error_class in ("refused", "no_reading") else 503 if exc.error_class == "queue_busy" else 502
     log.warning("provider error: %s", exc.error_class)
     return JSONResponse({"error_class": exc.error_class}, status_code=status)
 

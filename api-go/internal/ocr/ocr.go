@@ -65,15 +65,24 @@ func (e *WorkerError) Error() string { return "receipt reading failed: " + e.Cla
 // Refused: the model declined, or found nothing to read.
 func (e *WorkerError) Refused() bool { return e.Class == "refused" || e.Class == "no_reading" }
 
+// Busy: model-hub's GPU queue didn't get to the reading in time (it was busy,
+// or the GPU machine was waking). Nothing is wrong; try again later.
+func (e *WorkerError) Busy() bool { return e.Class == "queue_busy" }
+
 // Client talks to the worker.
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
 }
 
+// ClientTimeout covers the worker's longest wait (8 minutes, for a bulk
+// reading queued on model-hub) and stays under the job lease (jobs.Lease,
+// 10 minutes), so an overnight reading never outlives its claim.
+const ClientTimeout = 9 * time.Minute
+
 func NewClient(baseURL string) *Client {
 	// Vision models can take a while; a local model longer still.
-	return &Client{BaseURL: baseURL, HTTP: &http.Client{Timeout: 6 * time.Minute}}
+	return &Client{BaseURL: baseURL, HTTP: &http.Client{Timeout: ClientTimeout}}
 }
 
 func (c *Client) Read(ctx context.Context, spec ai.Spec, filename string, data []byte) (*Reading, error) {
@@ -144,12 +153,15 @@ type Worker interface {
 	Test(ctx context.Context, spec ai.Spec) error
 }
 
-// Who a reading is for (for accounting).
+// Who a reading is for (for accounting), and whether they are waiting.
 type Who struct {
 	UserID    string
 	AccountID *int64
 	ReceiptID *int64
 	JobID     *int64
+	// Interactive: a person is waiting for this reading (an upload). It
+	// moves the reading up model-hub's GPU queue.
+	Interactive bool
 }
 
 // Runner resolves settings, enforces the spend limit, calls the worker and
@@ -171,6 +183,12 @@ func (r *Runner) Read(ctx context.Context, who Who, route, tier, filename string
 	if spec.Kind == ai.KindAnthropic {
 		if err := r.AI.CheckSpend(ctx, who.UserID); err != nil {
 			return nil, err
+		}
+	}
+	if spec.Kind == ai.KindModelHub {
+		spec.Priority = ai.PriorityBulk
+		if who.Interactive {
+			spec.Priority = ai.PriorityInteractive
 		}
 	}
 	if spec.BaseURL != "" {

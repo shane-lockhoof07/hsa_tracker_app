@@ -67,8 +67,9 @@ statuses) and never executed.
   `OUTBOUND_ALLOW_HOSTS`, which only the deployment can set. Checked when saved
   and again before every call.
 - Underneath, NetworkPolicies: the API can reach only the worker; the worker
-  only public addresses on 443; nothing reaches the cluster or the LAN unless
-  an overlay adds it.
+  only public addresses on 443 and model-hub's pods on 8080 (the home GPU
+  queue, which takes only requests that carry its app token); nothing else in
+  the cluster or the LAN is reachable unless an overlay adds it.
 
 ### Secrets
 - Keys saved in the app are sealed with AES-256-GCM under a master key held

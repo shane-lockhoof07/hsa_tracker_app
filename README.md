@@ -29,8 +29,9 @@ Built to run on a Raspberry Pi 5 under k3s, for a household that shares one HSA.
   that come closest without going over, oldest first.
 - **A shared, private account.** HSA accounts with owners, contributors and
   viewers; a household shares one, nobody else can see it.
-- **Any model, set in the UI.** Anthropic, anything OpenAI-compatible (including
-  a local Ollama), or plain Tesseract OCR. Per tier: model, effort and refusal
+- **Any model, set in the UI.** Anthropic, local models on the home GPU through
+  model-hub's queue, anything OpenAI-compatible (including a local Ollama), or
+  plain Tesseract OCR. Per tier: model, effort and refusal
   fallback. Monthly spend limits per person.
 - **Backups that include everything.** Receipts and a nightly database snapshot,
   synced to an encrypted remote (rclone crypt) with 30 days of versions.

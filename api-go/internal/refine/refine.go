@@ -119,6 +119,8 @@ func (f *Refiner) Handle(ctx context.Context, j jobs.Job) error {
 		return &jobs.RetryLater{Reason: "no AI provider configured", Delay: 6 * time.Hour}
 	case errors.As(err, &we) && we.Refused():
 		return nil // the strong model found nothing to read; keep the fast reading
+	case errors.As(err, &we) && we.Busy():
+		return &jobs.RetryLater{Reason: "local AI queue busy", Delay: 30 * time.Minute}
 	case err != nil:
 		return err
 	}

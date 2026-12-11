@@ -27,6 +27,7 @@ else nothing (uploads then say how to configure it).
 | Kind | Covers |
 |---|---|
 | `anthropic` | Claude through the official SDK: tool-schema output, effort, refusal fallbacks, PDFs read whole. |
+| `model_hub` | Local models on the home GPU, through [model-hub](#local-models-through-model-hub)'s queue. PDFs are rendered to their first page. |
 | `openai_compatible` | OpenAI, OpenRouter, Gemini's OpenAI endpoint, or a local Ollama / vLLM / llama.cpp server. PDFs are rendered to their first page. |
 | `tesseract` | Plain OCR, no key, no network: reads the total, can't classify items. |
 
@@ -34,7 +35,43 @@ Keys are sealed with AES-256-GCM (bound to their row, versioned for
 rotation: add `2:<key>` to `HSA_MASTER_KEYS`, restart, run `hsa-api
 reencrypt`, retire `1:`). The UI shows only the last four characters.
 
-### A local model
+### Local models through model-hub
+
+model-hub runs the home's local models one at a time on the GPU machine. It
+wakes the machine when needed, groups calls by model, and logs every call on
+its dashboard. The app sends readings to its OpenAI-compatible
+`/v1/chat/completions`, which queues each call and answers once it has run.
+model-hub's `docs/INTEGRATION.md` is the contract.
+
+1. In model-hub: `model-hub client-add hsa --role app`. It prints the token
+   once.
+2. In **Administration › AI**: add a provider of kind *model-hub*, paste the
+   token, and leave the base URL blank for the in-cluster default
+   (`http://api.model-hub.svc.cluster.local:8080`). **Test** checks that
+   model-hub serves the model. It only lists models, so it never wakes the
+   GPU.
+3. Point a tier (or both) at it, with a vision model the queue serves. For
+   example, fast `qwen3.5:9b` at effort *low*, and strong `qwen3.5:35b` at
+   *high*. Big models run only in model-hub's big-model window (23:00–06:00),
+   which covers the default overnight window.
+
+| | How it's sent |
+|---|---|
+| Priority | `interactive` when a person is waiting (an upload), `bulk` for the overnight pass. |
+| Effort | Becomes `reasoning_effort` for thinking models: `low` turns thinking off, `medium`/`high` pass through, `xhigh`/`max` are `high`. With thinking on, `max_tokens` is raised to 16k, because thinking counts against it. |
+| Job | Each call shows on model-hub's dashboard as kind `read_receipt`. |
+| Waiting | An upload waits up to 5 minutes and a bulk reading up to 8. If the wait runs out, or model-hub answers 503/504, the reading is `queue_busy`. An upload then says "busy, try again in a few minutes", and the overnight job retries in 30 minutes without using one of its 3 attempts. A request that hasn't started is withdrawn when the app stops waiting. |
+
+Local calls cost nothing, so monthly limits don't apply to them. Their
+tokens are still recorded.
+
+Network: the base manifests already allow it. The namespace carries
+`model-hub.client: "true"`, the worker has an egress rule to model-hub's pods
+on 8080, and the API's `OUTBOUND_ALLOW_HOSTS` lists
+`api.model-hub.svc.cluster.local`. Where model-hub isn't installed, these
+match nothing.
+
+### Another local model
 
 Add an `openai_compatible` provider with its base URL. Private addresses are
 refused unless the host is listed in `OUTBOUND_ALLOW_HOSTS`, and in Kubernetes

@@ -182,7 +182,7 @@ func (s *Server) AddReceipt(ctx context.Context, accountID int64, userID, filena
 		tier = ai.Strong
 	}
 	acct := accountID
-	reading, err := s.Reader.Read(ctx, ocr.Who{UserID: userID, AccountID: &acct}, ai.ReadReceipt, tier, filename, data)
+	reading, err := s.Reader.Read(ctx, ocr.Who{UserID: userID, AccountID: &acct, Interactive: true}, ai.ReadReceipt, tier, filename, data)
 	if err != nil {
 		return store.Receipt{}, &ReadingError{err}
 	}
@@ -225,6 +225,8 @@ func (s *Server) readingFailed(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusBadRequest, "That file isn't a readable image or PDF", nil)
 	case errors.As(err, &we) && we.Refused():
 		s.fail(w, http.StatusUnprocessableEntity, "The model couldn't read a receipt in that file", nil)
+	case errors.As(err, &we) && we.Busy():
+		s.fail(w, http.StatusServiceUnavailable, "The local AI is busy or still waking up. Try again in a few minutes.", nil)
 	default:
 		s.Log.Warn("receipt reading failed", "err", err)
 		s.fail(w, http.StatusBadGateway, "Could not read the receipt. Try again, or check the AI settings.", nil)

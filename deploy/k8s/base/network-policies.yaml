@@ -1,12 +1,14 @@
 # Deny everything, then allow exactly what the app needs:
 #
 #   browser -> ingress -> frontend:8080 -> api:8080 -> worker:8000 -> model APIs (443)
+#                                                               \-> model-hub:8080 (local GPU queue)
 #   backup job -> Google Drive (443)
 #
 # The API reaches nothing but the worker (and DNS). The worker, which talks
-# to the outside world, reaches only public addresses on 443: not the
-# cluster, not the LAN, not a VPN range. A LAN model server gets its own
-# egress rule in an overlay (and its host in OUTBOUND_ALLOW_HOSTS).
+# to the outside world, reaches only public addresses on 443 and model-hub's
+# pods: not the rest of the cluster, not the LAN, not a VPN range. Any other
+# LAN model server gets its own egress rule in an overlay (and its host in
+# OUTBOUND_ALLOW_HOSTS).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -93,6 +95,15 @@ spec:
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
       ports:
         - { protocol: TCP, port: 443 }
+    # model-hub, the home GPU queue (a model_hub provider). Matches nothing
+    # where it isn't installed.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: model-hub }
+          podSelector:
+            matchLabels: { app: model-hub }
+      ports:
+        - { protocol: TCP, port: 8080 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

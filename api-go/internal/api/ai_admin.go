@@ -45,6 +45,13 @@ func (s *Server) providerError(w http.ResponseWriter, err error) {
 	}
 }
 
+func needsKeyMessage(kind string) string {
+	if kind == ai.KindModelHub {
+		return "A model-hub provider needs its app token (model-hub client-add hsa --role app)"
+	}
+	return "An Anthropic provider needs an API key"
+}
+
 func cleanKey(k *string) *string {
 	if k == nil {
 		return nil
@@ -56,7 +63,7 @@ func cleanKey(k *string) *string {
 func (s *Server) aiCreateProvider(w http.ResponseWriter, r *http.Request, rq *req) {
 	var in providerBody
 	if !readJSON(r, &in) || in.Name == nil || in.Kind == nil || !ai.ValidKind(*in.Kind) {
-		s.fail(w, http.StatusBadRequest, "Give a name and a kind (anthropic, openai_compatible or tesseract)", nil)
+		s.fail(w, http.StatusBadRequest, "Give a name and a kind (anthropic, openai_compatible, model_hub or tesseract)", nil)
 		return
 	}
 	name := strings.TrimSpace(*in.Name)
@@ -74,8 +81,8 @@ func (s *Server) aiCreateProvider(w http.ResponseWriter, r *http.Request, rq *re
 		return
 	}
 	key := cleanKey(in.APIKey)
-	if *in.Kind == ai.KindAnthropic && (key == nil || *key == "") {
-		s.fail(w, http.StatusBadRequest, "An Anthropic provider needs an API key", nil)
+	if ai.NeedsKey(*in.Kind) && (key == nil || *key == "") {
+		s.fail(w, http.StatusBadRequest, needsKeyMessage(*in.Kind), nil)
 		return
 	}
 	id, err := s.AI.SaveProvider(r.Context(), 0, ai.ProviderInput{Name: name, Kind: *in.Kind, BaseURL: url, APIKey: key}, rq.User.ID)
@@ -137,8 +144,8 @@ func (s *Server) aiUpdateProvider(w http.ResponseWriter, r *http.Request, rq *re
 		return
 	}
 	key := cleanKey(in.APIKey)
-	if key != nil && *key == "" && p.Kind == ai.KindAnthropic {
-		s.fail(w, http.StatusBadRequest, "An Anthropic provider needs an API key", nil)
+	if key != nil && *key == "" && ai.NeedsKey(p.Kind) {
+		s.fail(w, http.StatusBadRequest, needsKeyMessage(p.Kind), nil)
 		return
 	}
 	if _, err := s.AI.SaveProvider(r.Context(), p.ID, ai.ProviderInput{Name: name, Kind: p.Kind, BaseURL: url, APIKey: key}, rq.User.ID); err != nil {
