@@ -51,7 +51,7 @@ model-hub's `docs/INTEGRATION.md` is the contract.
    model-hub serves the model. It only lists models, so it never wakes the
    GPU.
 3. Point a tier (or both) at it, with a vision model the queue serves. For
-   example, fast `qwen3.5:9b` at effort *low*, and strong `qwen3.5:35b` at
+   example, fast `gemma4:26b` at effort *low*, and strong `qwen3.5:35b` at
    *high*. Big models run only in model-hub's big-model window (23:00–06:00),
    which covers the default overnight window.
 

@@ -197,7 +197,7 @@ const remove = (p) => run(async () => {
   await load();
 }, "Deleted.");
 const test = (p) => run(async () => {
-  const suggested = { anthropic: "claude-haiku-5-5", model_hub: "qwen3.5:9b" }[p.kind] || "";
+  const suggested = { anthropic: "claude-haiku-5-5", model_hub: "gemma4:26b" }[p.kind] || "";
   const model = p.kind === "tesseract" ? "" : prompt(`Model to test on ${p.name}`, suggested);
   if (model === null) return;
   const r = await api.testProvider(p.id, model);
