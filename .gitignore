@@ -47,6 +47,8 @@ Thumbs.db
 *.heic
 # ...except the screenshots in the docs (synthetic demo data).
 !docs/images/*.png
+# ...and the home screen icon.
+!frontend/public/apple-touch-icon.png
 /receipts/
 
 # Logs
