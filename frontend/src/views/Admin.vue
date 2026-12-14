@@ -7,6 +7,7 @@
       <v-tab value="ai">AI</v-tab>
       <v-tab value="jobs">Overnight</v-tab>
       <v-tab value="audit" @click="loadAudit">Audit log</v-tab>
+      <v-tab value="update">Updates</v-tab>
     </v-tabs>
 
     <v-window v-model="tab">
@@ -95,6 +96,11 @@
           </tbody>
         </v-table>
       </v-window-item>
+
+      <!-- Updates -->
+      <v-window-item value="update">
+        <UpdatePanel />
+      </v-window-item>
     </v-window>
   </div>
 </template>
@@ -103,6 +109,7 @@
 import { onMounted, reactive, ref } from "vue";
 import { api } from "../services/api";
 import AdminAI from "../components/AdminAI.vue";
+import UpdatePanel from "../components/UpdatePanel.vue";
 
 const tab = ref("people");
 const users = ref([]);

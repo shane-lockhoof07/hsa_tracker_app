@@ -8,6 +8,9 @@
 //	hsa-api new-master-key          print a key for HSA_MASTER_KEYS
 //	hsa-api reencrypt               re-seal saved API keys with the newest master key
 //	hsa-api export-labels --out DIR training data: readings, labels and images
+//	hsa-api snapshot                copy the database to <receipts>/_db now, while the
+//	                                app runs; BACKUP_TAG=pre-v1.2.0 names it
+//	hsa-api version                 print the version
 package main
 
 import (
@@ -42,8 +45,12 @@ import (
 	"hsa-app/internal/pgcopy"
 	"hsa-app/internal/refine"
 	"hsa-app/internal/store"
+	"hsa-app/internal/updater"
 	"hsa-app/internal/users"
 )
+
+// version is set when a release is built (-ldflags "-X main.version=v1.2.3").
+var version = "dev"
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -69,6 +76,10 @@ func main() {
 		err = pgToSQLite(args)
 	case "create-admin":
 		err = createAdmin(args)
+	case "snapshot":
+		err = snapshot(log)
+	case "version":
+		fmt.Println(version)
 	case "new-master-key":
 		fmt.Println(crypto.NewKey())
 	case "reencrypt":
@@ -76,7 +87,7 @@ func main() {
 	case "export-labels":
 		err = exportLabels(args)
 	default:
-		err = fmt.Errorf("unknown command %q (serve, migrate, pg-to-sqlite, create-admin, new-master-key, reencrypt)", cmd)
+		err = fmt.Errorf("unknown command %q (serve, migrate, pg-to-sqlite, create-admin, new-master-key, reencrypt, export-labels, snapshot, version)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -111,6 +122,11 @@ func serve(log *slog.Logger) error {
 	}
 	if err != nil {
 		return err
+	}
+	if newer, err := db.Newer(context.Background(), conn); err != nil {
+		return err
+	} else if newer {
+		log.Warn("a newer version has changed this database; running on it as it is", "version", version)
 	}
 	fs := files.Store{Root: env("HSA_DIR", "/data/hsa")}
 	if err := fs.Ensure(); err != nil {
@@ -164,6 +180,12 @@ func serve(log *slog.Logger) error {
 		DemoAll:       &auth.Window{Limit: 300, Span: time.Minute},
 		DemoWrites:    &auth.Window{Limit: 40, Span: time.Minute},
 	}
+	srv.Updates = &updater.Service{Version: version, Command: os.Getenv("HSA_UPDATE_COMMAND"), BacksUp: true,
+		Releases: "https://github.com/shane-lockhoof07/hsa_tracker_app/releases",
+		Guide:    "https://github.com/shane-lockhoof07/hsa_tracker_app#update"}
+	if u, t := os.Getenv("HSA_UPDATER_URL"), os.Getenv("HSA_UPDATER_TOKEN"); u != "" && t != "" && !isDemo {
+		srv.Updates.Client = updater.New(u, t)
+	}
 	httpSrv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),
 		Handler:           srv.Handler(),
@@ -213,11 +235,7 @@ func serve(log *slog.Logger) error {
 	}
 	if env("SNAPSHOTS_ENABLED", "true") != "false" && !isDemo {
 		// Before the 02:30 offsite sync, in the deployment's time zone.
-		loc, err := time.LoadLocation(env("TIMEZONE", "UTC"))
-		if err != nil {
-			loc = time.UTC
-		}
-		snaps := &backup.Snapshots{DB: conn, Dir: filepath.Join(fs.Root, "_db"), Loc: loc, Hour: 2, Log: log}
+		snaps := &backup.Snapshots{DB: conn, Dir: filepath.Join(fs.Root, "_db"), Loc: location(), Hour: 2, Log: log}
 		go snaps.Run(ctx)
 	}
 	go func() {
@@ -226,10 +244,43 @@ func serve(log *slog.Logger) error {
 		defer cancel()
 		httpSrv.Shutdown(shutdown)
 	}()
-	log.Info("listening", "addr", httpSrv.Addr, "db", dbPath(), "receipts", fs.Root)
+	log.Info("listening", "version", version, "addr", httpSrv.Addr, "db", dbPath(), "receipts", fs.Root)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	return nil
+}
+
+func location() *time.Location {
+	loc, err := time.LoadLocation(env("TIMEZONE", "UTC"))
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// snapshot copies the database now. It never migrates: before an update it
+// must save what is there.
+func snapshot(log *slog.Logger) error {
+	// Opening a database that isn't there would make an empty one.
+	if _, err := os.Stat(dbPath()); err != nil {
+		return err
+	}
+	conn, err := db.Open(dbPath())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	if v, err := db.Version(ctx, conn); err != nil || v == 0 {
+		return fmt.Errorf("%s holds no database to copy (%v)", dbPath(), err)
+	}
+	s := &backup.Snapshots{DB: conn, Dir: filepath.Join(env("HSA_DIR", "/data/hsa"), "_db"), Loc: location(), Tag: os.Getenv("BACKUP_TAG")}
+	path, err := s.Take(ctx)
+	if err != nil {
+		return err
+	}
+	log.Info("snapshot written", "path", path)
 	return nil
 }
 

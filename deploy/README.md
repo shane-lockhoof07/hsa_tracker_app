@@ -9,7 +9,7 @@ deploy/
 ├── k8s/base/              namespace, volumes, network policies, api, worker, frontend + ingress, backup
 ├── k8s/demo/demo.yaml     the public demo: own namespace, no Secret, no worker, throwaway storage
 ├── k8s/secrets.example.yaml   the one Secret's shape (create it by hand, or keep it encrypted)
-└── k8s-update.sh          build, push to a local registry, apply, roll out
+└── k8s-update.sh          apply the manifests and run a released version (nothing is built)
 ```
 
 ## First deploy
@@ -17,7 +17,8 @@ deploy/
 1. `kubectl apply -f deploy/k8s/base/namespace.yaml`, then create the Secret as
    shown in `k8s/secrets.example.yaml`.
 2. Write an overlay (below), or use the base as-is on `hsa.example.com`.
-3. On the node: `deploy/k8s-update.sh --overlay ../my-config/hsa/overlay`
+3. On the node: `git checkout v1.0.0`, then
+   `deploy/k8s-update.sh --version v1.0.0 --overlay ../my-config/hsa/overlay`
 4. `kubectl exec -it deployment/api -n hsa-app -- /hsa-api create-admin --username alice --display-name "Alice"`
 5. Set the database volume to `Retain` (the command is in `k8s/base/storage.yaml`).
 6. For offsite backups, create the `rclone-config` Secret (see `k8s/base/backup.yaml`).
@@ -61,9 +62,29 @@ API's `OUTBOUND_ALLOW_HOSTS` and give the **worker** an egress rule to it.
 `k8s-update.sh` renders with `--load-restrictor=LoadRestrictionsNone`, because
 the overlay lives outside this repo.
 
+## Update
+
+With [app-updater](https://github.com/shane-lockhoof07/updater) in the cluster, use the button
+in **Administration › Updates**. It needs Secret `hsa-updater` with `HSA_UPDATER_URL` and
+`HSA_UPDATER_TOKEN`, and in your overlay a NetworkPolicy that lets the `api` pod reach it.
+List the Deployments `api`, `worker` and `frontend`, and the CronJob `db-backup` both under
+`cronjobs` and as `backup_cronjob`.
+
+By hand:
+
+```bash
+kubectl -n hsa-app create job --from=cronjob/db-backup before-update   # wait for it
+git fetch --tags && git checkout v1.1.0
+deploy/k8s-update.sh --version v1.1.0 --overlay ../my-config/hsa/overlay
+```
+
+Without `--version` the script applies the manifests and keeps the version that runs. Set
+`HSA_UPDATE_COMMAND` on the API to your own command (`{version}` is filled in) and the Updates
+tab shows it when a release can't be installed with the button.
+
 ## Backups
 
 The API writes a consistent database snapshot to `<receipts>/_db/` every night
-at 02:00 (deployment time zone) and keeps 14; the backup CronJob syncs the whole
+at 02:00 (deployment time zone) and keeps 14 (plus the 5 newest made before updates); the backup CronJob syncs the whole
 receipts volume to an encrypted rclone remote at 02:30. Keep the
 `hsa_master_keys` value and both crypt passwords somewhere outside that remote.

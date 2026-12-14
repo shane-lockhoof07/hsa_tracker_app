@@ -33,7 +33,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: worker
-          image: localhost:32000/hsa-worker:latest
+          image: ghcr.io/shane-lockhoof07/hsa-worker:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 8000

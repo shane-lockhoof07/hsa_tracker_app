@@ -11,3 +11,4 @@ resources:
   - worker.yaml
   - frontend.yaml
   - backup.yaml
+  - db-backup.yaml

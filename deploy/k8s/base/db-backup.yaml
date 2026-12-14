@@ -1,0 +1,66 @@
+# A copy of the database now, into _db/ on the receipts volume. The API already
+# makes one every night at 02:00, so this is suspended and only serves as the
+# template for a Job before an update:
+#
+#   kubectl -n hsa-app create job --from=cronjob/db-backup before-update
+#
+# With BACKUP_TAG=pre-v1.2.0 (set by app-updater) the file is
+# hsa-pre-v1.2.0-<time>.db and the newest 5 of those stay; without it, it is
+# the day's copy.
+#
+# Going back to a copy: scale deployment/api to 0, put the file in place of
+# hsa.db on the hsa-db volume, delete hsa.db-wal and hsa.db-shm there, scale
+# back to 1.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: hsa-app
+spec:
+  suspend: true
+  schedule: "0 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: db-backup }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: snapshot
+              image: ghcr.io/shane-lockhoof07/hsa-api:latest
+              args: ["snapshot"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              env:
+                - { name: DB_PATH, value: /var/lib/hsa/hsa.db }
+                - { name: HSA_DIR, value: /data/hsa }
+                - { name: TIMEZONE, value: "UTC" }
+              volumeMounts:
+                # Not read-only: reading a database the app has open needs
+                # SQLite's shared files beside it.
+                - { name: db, mountPath: /var/lib/hsa }
+                - { name: receipts, mountPath: /data/hsa }
+                - { name: tmp, mountPath: /tmp }
+              resources:
+                requests: { memory: 32Mi, cpu: 10m }
+                limits: { memory: 256Mi, cpu: 500m }
+          volumes:
+            - name: db
+              persistentVolumeClaim: { claimName: hsa-db }
+            - name: receipts
+              persistentVolumeClaim: { claimName: hsa-receipts }
+            - name: tmp
+              emptyDir: { sizeLimit: 64Mi }

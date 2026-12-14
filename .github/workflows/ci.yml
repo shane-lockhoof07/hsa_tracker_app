@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: ["**"] # tags: release.yml calls this workflow
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -52,6 +54,15 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the API, use it, and start it again on its own database
+        run: |
+          docker build -t hsa-api:ci api-go
+          bash .github/older-version.sh hsa-api=hsa-api:ci -- hsa-api=hsa-api:ci
 
   manifests:
     runs-on: ubuntu-latest
