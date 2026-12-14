@@ -1,0 +1,9 @@
+{
+  "images": [
+    { "name": "hsa-api", "context": "api-go", "check": ["version"] },
+    { "name": "hsa-worker", "context": "service-ocr", "check": ["printenv", "APP_VERSION"] },
+    { "name": "hsa-frontend", "context": "frontend", "check": ["printenv", "APP_VERSION"] }
+  ],
+  "manual_steps": ["deploy/k8s/base", "deploy/k8s/secrets.example.yaml"],
+  "schema": ["api-go/internal/db/migrations"]
+}

@@ -27,6 +27,7 @@ import (
 	"hsa-app/internal/ocr"
 	"hsa-app/internal/refine"
 	"hsa-app/internal/store"
+	"hsa-app/internal/updater"
 	"hsa-app/internal/users"
 )
 
@@ -116,6 +117,7 @@ func newWorld(t *testing.T) *world {
 	queue := &jobs.Queue{DB: conn, Log: s.Log, DefaultSchedule: jobs.Schedule{Window: "01:00-06:00", Timezone: "UTC"},
 		Handlers: map[string]jobs.Handler{refine.Kind: (&refine.Refiner{Store: s.Store, Files: fs, Reader: s.Reader}).Handle}}
 	s.Jobs = queue
+	s.Updates = &updater.Service{Version: "v9.8.7"}
 	w := &world{t: t, srv: s, h: s.Handler(), reader: rd, ai: aiStore, jobs: queue, root: root, ids: map[string]string{}, tokens: map[string]string{}}
 	for _, p := range []struct{ name, role string }{{"owner", "member"}, {"contributor", "member"},
 		{"viewer", "member"}, {"stranger", "member"}, {"admin", "admin"}} {

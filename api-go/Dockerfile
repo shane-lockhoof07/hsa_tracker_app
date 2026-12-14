@@ -9,7 +9,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/hsa-api .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/hsa-api .
 # Empty data directories, so a fresh Docker volume mounted on them starts
 # out owned by the non-root user (Kubernetes uses fsGroup instead).
 RUN mkdir -p /out/empty

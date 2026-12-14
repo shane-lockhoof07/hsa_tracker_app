@@ -1,87 +1,95 @@
 #!/usr/bin/env bash
 #
-# Build, push and roll out the HSA tracker on a single-node k3s cluster.
+# Apply the HSA tracker's manifests on a single-node k3s cluster and run a
+# released version of it. Nothing is built here: the images come from ghcr.io.
 #
-# Runs ON the node: images are built locally and pushed to a local registry,
-# then the manifests are rendered with kustomize and applied.
+#   deploy/k8s-update.sh --version v1.2.0         install or move to a release
+#   deploy/k8s-update.sh                          apply the manifests, keep the
+#                                                 version that runs now
+#   deploy/k8s-update.sh --overlay ../my/overlay  your hostname, storage and so on
 #
-#   deploy/k8s-update.sh                         base manifests (hsa.example.com)
-#   deploy/k8s-update.sh --overlay ../my/overlay your hostnames and LAN rules
-#   deploy/k8s-update.sh --skip-build            apply manifests only
-#   deploy/k8s-update.sh frontend                only the frontend (also: api, worker)
+# Check out the same version of this repo first (git checkout v1.2.0), so that
+# the manifests fit. Moving to another version does not back up: see
+# deploy/README.md.
 #
-# First time? Create the namespace and secret first: deploy/k8s/secrets.example.yaml.
+# First time? Create the Secret: deploy/k8s/secrets.example.yaml.
 #
 set -euo pipefail
 
-GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; BLUE='\033[0;34m'; NC='\033[0m'
-info() { echo -e "${BLUE}$*${NC}"; }
-ok()   { echo -e "${GREEN}$*${NC}"; }
-warn() { echo -e "${YELLOW}$*${NC}"; }
-err()  { echo -e "${RED}$*${NC}" >&2; }
-
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NS="hsa-app"
+SECRETS=(hsa-api-credentials)
+REGISTRY="ghcr.io/shane-lockhoof07"
+IMAGES=(hsa-api hsa-worker hsa-frontend) # all at the same version
+DEPLOYMENTS=(api worker frontend)
+RELEASES="https://github.com/shane-lockhoof07/hsa_tracker_app/releases"
 OVERLAY="$REPO/deploy/k8s/base"
-REGISTRY="localhost:32000"
-REBUILD=false
-SKIP_BUILD=false
-COMPONENTS=()
+VERSION=""
 
-# k3s keeps its kubeconfig root-readable only.
-KUBECTL="kubectl"
-[[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+KUBECTL="${KUBECTL:-}"
+if [[ -z "$KUBECTL" ]]; then
+    KUBECTL="kubectl"
+    [[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+fi
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --overlay) OVERLAY="$(cd "$2" && pwd)"; shift 2 ;;
-        --registry) REGISTRY="$2"; shift 2 ;;
-        --rebuild) REBUILD=true; shift ;;
-        --skip-build) SKIP_BUILD=true; shift ;;
+        --version) VERSION="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        api|worker|frontend) COMPONENTS+=("$1"); shift ;;
-        *) err "Unknown argument: $1"; usage; exit 1 ;;
+        *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
 done
-[[ ${#COMPONENTS[@]} -gt 0 ]] || COMPONENTS=(api worker frontend)
+[[ -z "$VERSION" || "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+    { echo "--version is like v1.2.0" >&2; exit 1; }
 
-if ! $KUBECTL get secret hsa-api-credentials -n "$NS" >/dev/null 2>&1; then
-    err "Secret hsa-api-credentials is missing in namespace $NS."
-    err "Create it first: deploy/k8s/secrets.example.yaml"
-    exit 1
-fi
-
-build_and_push() {
-    local context="$1" image="$REGISTRY/$2:latest" args=()
-    $REBUILD && args+=(--no-cache)
-    info "Building $image"
-    docker build "${args[@]}" -t "$image" "$context"
-    docker push "$image"
-}
-
-if ! $SKIP_BUILD; then
-    for c in "${COMPONENTS[@]}"; do
-        case "$c" in
-            api)      build_and_push "$REPO/api-go" hsa-api ;;
-            worker)   build_and_push "$REPO/service-ocr" hsa-worker ;;
-            frontend) build_and_push "$REPO/frontend" hsa-frontend ;;
-        esac
-    done
-fi
-
-# An overlay usually lives outside this repo (it holds your hostnames), so
-# kustomize must be allowed to load the base from here.
-info "Applying $OVERLAY"
-$KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY" | $KUBECTL apply -f -
-
-# The tag is always :latest, so the manifests do not change between builds:
-# a restart is what makes the pods pull the new image.
-for c in "${COMPONENTS[@]}"; do
-    info "Restarting $c"
-    $KUBECTL rollout restart "deployment/$c" -n "$NS"
-    $KUBECTL rollout status "deployment/$c" -n "$NS" --timeout=180s
+for s in "${SECRETS[@]}"; do
+    if ! $KUBECTL get secret "$s" -n "$NS" >/dev/null 2>&1; then
+        echo "Secret $s is missing in namespace $NS: see deploy/k8s/secrets.example.yaml" >&2
+        exit 1
+    fi
 done
 
-ok "Deployed."
+# What runs now, with its digest if it has one (an Update button puts it there).
+running="$($KUBECTL get deployments,cronjobs -n "$NS" \
+    -o 'jsonpath={range .items[*]}{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}{range .spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{range .spec.jobTemplate.spec.template.spec.containers[*]}{.image}{"\n"}{end}{end}' |
+    { grep -F "$REGISTRY/" || true; } | sort -u)"
+if [[ -z "$VERSION" ]]; then
+    VERSION="$(sed -n 's/^[^@]*:\(v[^@]*\).*/\1/p' <<<"$running" | sort -u)"
+    if [[ -z "$VERSION" ]]; then
+        echo "No released version runs here yet: pass --version." >&2
+        echo "Releases: $RELEASES" >&2
+        exit 1
+    elif [[ "$VERSION" == *$'\n'* ]]; then
+        echo "Different versions run here ($(tr '\n' ' ' <<<"$VERSION")): pass --version." >&2
+        exit 1
+    fi
+fi
+
+echo "Applying $OVERLAY with $VERSION"
+manifests="$($KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY")"
+same=true
+for name in "${IMAGES[@]}"; do
+    image="$REGISTRY/$name:$VERSION"
+    now="$(grep -E "^$image(@|\$)" <<<"$running" | tail -n 1 || true)"
+    if [[ -n "$now" ]]; then image="$now"; else same=false; fi
+    manifests="${manifests//"$REGISTRY/$name:latest"/$image}"
+done
+# Every one of them, or the containers would run different versions.
+left="$(grep -F "image: $REGISTRY/" <<<"$manifests" | grep -vE ":$VERSION(@sha256:[0-9a-f]+)?\$" || true)"
+if [[ -n "$left" ]]; then
+    echo "The manifests name another version; leave the images at :latest there:" >&2
+    echo "$left" >&2
+    exit 1
+fi
+$KUBECTL apply -f - <<<"$manifests"
+for d in "${DEPLOYMENTS[@]}"; do
+    # The same image doesn't restart by itself, but a Secret may have changed.
+    [[ "$same" == false ]] || $KUBECTL rollout restart "deployment/$d" -n "$NS"
+done
+for d in "${DEPLOYMENTS[@]}"; do
+    $KUBECTL rollout status "deployment/$d" -n "$NS" --timeout=300s
+done
+echo "Deployed $VERSION"

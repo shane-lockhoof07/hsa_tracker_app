@@ -68,7 +68,7 @@ The demo needs no keys: made-up receipts, three sign-ins, canned readings.
 ```bash
 cp .env.example .env
 printf 'HSA_DEMO=true\nCOOKIE_SECURE=false\n' >> .env
-docker compose up -d --build
+docker compose up -d
 ```
 
 Open <http://localhost:8090/hsa/> and pick someone on the sign-in page.
@@ -77,12 +77,36 @@ Open <http://localhost:8090/hsa/> and pick someone on the sign-in page.
 
 1. `cp .env.example .env`, then set `HSA_MASTER_KEYS` (instructions in the file)
    and, on plain-http localhost only, `COOKIE_SECURE=false`.
-2. `docker compose up -d --build`
+2. `docker compose up -d` (add `--build` to run this checkout instead of a release)
 3. `docker compose exec api /hsa-api create-admin --username you --display-name "You"`
 4. Sign in, create an HSA account, and add an AI provider under
    **Administration › AI**.
 
 To deploy on Kubernetes, see [deploy/README.md](deploy/README.md).
+
+## Update
+
+Each [release](https://github.com/shane-lockhoof07/hsa_tracker_app/releases) comes as three
+images for PCs and ARM boards: `hsa-api`, `hsa-worker` and `hsa-frontend`, always used at the
+same version.
+
+**Administration › Updates** shows the version that runs. With an
+[app-updater](https://github.com/shane-lockhoof07/updater) set up (Kubernetes), it also shows
+whether there is a newer one, with a button to install it: it copies the database first and
+puts the old version back if the new one isn't healthy. The button needs `HSA_UPDATER_URL` and
+`HSA_UPDATER_TOKEN` (Secret `hsa-updater`).
+
+By hand, back up first, then:
+
+- **Docker Compose:** `git pull`, set `HSA_VERSION` in `.env`, `docker compose up -d`.
+- **Kubernetes:** see [deploy/README.md](deploy/README.md#update).
+
+The version before also runs on a database the new one has changed, so you can go back one
+release.
+
+**Back up** with Compose: `docker compose exec api /hsa-api snapshot` copies the database to
+`_db/` on the `hsa-receipts` volume (a copy is also made there every night); then save that
+volume and your `.env`, which holds the master key.
 
 ## Development
 

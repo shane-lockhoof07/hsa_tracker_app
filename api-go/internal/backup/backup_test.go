@@ -51,6 +51,32 @@ func TestSnapshotsAreConsistentDailyAndPruned(t *testing.T) {
 	if len(entries) != Keep {
 		t.Fatalf("kept %d", len(entries))
 	}
+
+	// Copies before updates are counted apart from the daily ones.
+	for _, v := range []string{"v1.8.0", "v1.9.0", "v1.10.0", "v1.11.0", "v1.12.0", "v1.13.0"} {
+		day = day.Add(time.Minute)
+		s.Tag = "pre-" + v
+		p, err := s.Take(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(p, day, day)
+	}
+	s.Tag = ""
+	day = day.Add(24 * time.Hour)
+	s.Take(ctx)
+	all, _ := filepath.Glob(filepath.Join(s.Dir, "hsa-*.db"))
+	pre, _ := filepath.Glob(filepath.Join(s.Dir, "hsa-pre-*.db"))
+	gone, _ := filepath.Glob(filepath.Join(s.Dir, "hsa-pre-v1.8.0-*"))
+	if len(pre) != KeepPreUpdate || len(all)-len(pre) != Keep || len(gone) != 0 {
+		t.Fatal(all)
+	}
+	for _, bad := range []string{"v1", "pre-../x", "pre-"} {
+		s.Tag = bad
+		if _, err := s.Take(ctx); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
 }
 
 func TestSniff(t *testing.T) {

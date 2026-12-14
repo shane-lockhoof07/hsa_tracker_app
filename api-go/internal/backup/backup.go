@@ -10,12 +10,22 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
-const Keep = 14
+// How many copies stay. The two kinds never push each other out.
+const (
+	Keep          = 14
+	KeepPreUpdate = 5
+)
+
+var (
+	daily  = regexp.MustCompile(`^hsa-[0-9]{4}-[0-9]{2}-[0-9]{2}\.db$`)
+	preTag = regexp.MustCompile(`^pre-[A-Za-z0-9.-]+$`)
+)
 
 type Snapshots struct {
 	DB   *sql.DB
@@ -24,6 +34,9 @@ type Snapshots struct {
 	Hour int // local hour after which today's copy is taken
 	Log  *slog.Logger
 	Now  func() time.Time
+	// Tag names the update a copy is made for ("pre-v1.2.0"): the copy is
+	// hsa-<tag>-<time>.db instead of the day's.
+	Tag string
 }
 
 func (s *Snapshots) now() time.Time {
@@ -49,11 +62,17 @@ func (s *Snapshots) Due() bool {
 // view while the app keeps running (unlike copying the file, which can catch
 // it mid-write), then keeps the newest Keep.
 func (s *Snapshots) Take(ctx context.Context) (string, error) {
+	if s.Tag != "" && !preTag.MatchString(s.Tag) {
+		return "", fmt.Errorf("bad BACKUP_TAG %q", s.Tag)
+	}
 	if err := os.MkdirAll(s.Dir, 0o750); err != nil {
 		return "", err
 	}
 	day := s.now().In(s.Loc)
 	final := filepath.Join(s.Dir, name(day))
+	if s.Tag != "" {
+		final = filepath.Join(s.Dir, "hsa-"+s.Tag+"-"+day.Format("20060102T150405")+".db")
+	}
 	tmp := final + ".partial"
 	os.Remove(tmp)
 	if _, err := s.DB.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
@@ -71,16 +90,34 @@ func (s *Snapshots) prune() error {
 	if err != nil {
 		return err
 	}
-	var snaps []string
-	for _, e := range entries {
-		if n := e.Name(); strings.HasPrefix(n, "hsa-") && strings.HasSuffix(n, ".db") {
-			snaps = append(snaps, n)
-		}
+	type file struct {
+		name string
+		at   time.Time
 	}
-	sort.Strings(snaps) // the date in the name sorts chronologically
-	for len(snaps) > Keep {
-		os.Remove(filepath.Join(s.Dir, snaps[0]))
-		snaps = snaps[1:]
+	mine, keep := daily.MatchString, Keep
+	if s.Tag != "" {
+		mine = func(n string) bool { return strings.HasPrefix(n, "hsa-pre-") && strings.HasSuffix(n, ".db") }
+		keep = KeepPreUpdate
+	}
+	var snaps []file
+	for _, e := range entries {
+		if !mine(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		snaps = append(snaps, file{e.Name(), info.ModTime()})
+	}
+	sort.Slice(snaps, func(i, j int) bool {
+		if s.Tag == "" { // the date in the name sorts chronologically
+			return snaps[i].name > snaps[j].name
+		}
+		return snaps[i].at.After(snaps[j].at)
+	})
+	for _, f := range snaps[min(keep, len(snaps)):] {
+		os.Remove(filepath.Join(s.Dir, f.name))
 	}
 	return nil
 }

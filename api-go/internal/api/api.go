@@ -24,6 +24,7 @@ import (
 	"hsa-app/internal/jobs"
 	"hsa-app/internal/ocr"
 	"hsa-app/internal/store"
+	"hsa-app/internal/updater"
 	"hsa-app/internal/users"
 )
 
@@ -61,6 +62,7 @@ type Server struct {
 	Reader   ReceiptReader // the ocr.Runner
 	Worker   ocr.Worker    // for "test this provider"
 	Jobs     *jobs.Queue
+	Updates  *updater.Service
 	Log      *slog.Logger
 	Now      func() time.Time
 	// ForwardedHops: trusted proxies in front of the API (see auth.ClientIP).
@@ -90,6 +92,7 @@ var demoBlocked = map[string]bool{
 	"POST /api/admin/users":                      true,
 	"PATCH /api/admin/users/{uid}":               true,
 	"POST /api/admin/users/{uid}/password":       true,
+	"POST /api/admin/update":                     true,
 	"POST /api/admin/ai/providers":               true,
 	"PATCH /api/admin/ai/providers/{pid}":        true,
 	"DELETE /api/admin/ai/providers/{pid}":       true,
@@ -172,6 +175,8 @@ func (s *Server) Routes() []Route {
 		{"PATCH", "/api/admin/users/{uid}", Admin, s.adminUpdateUser},
 		{"POST", "/api/admin/users/{uid}/password", Admin, s.adminResetPassword},
 		{"GET", "/api/admin/audit", Admin, s.adminAudit},
+		{"GET", "/api/admin/update", Admin, s.updateStatus},
+		{"POST", "/api/admin/update", Admin, s.updateStart},
 
 		{"GET", "/api/admin/ai/providers", Admin, s.aiListProviders},
 		{"POST", "/api/admin/ai/providers", Admin, s.aiCreateProvider},

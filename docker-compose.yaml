@@ -1,13 +1,15 @@
 # Local stack:
 #
 #   cp .env.example .env        # then fill in HSA_MASTER_KEYS
-#   docker compose up -d --build
+#   docker compose up -d
 #   docker compose exec api /hsa-api create-admin --username you --display-name "You"
 #
+# Runs the published images; add --build to build this checkout instead.
 # http://localhost:8090/hsa/  (set COOKIE_SECURE=false in .env for plain http)
 
 services:
   api:
+    image: ghcr.io/shane-lockhoof07/hsa-api:${HSA_VERSION:-latest}
     build: ./api-go
     environment:
       DB_PATH: /var/lib/hsa/hsa.db
@@ -31,6 +33,7 @@ services:
     restart: unless-stopped
 
   worker:
+    image: ghcr.io/shane-lockhoof07/hsa-worker:${HSA_VERSION:-latest}
     build: ./service-ocr
     read_only: true
     tmpfs: [/tmp]
@@ -39,6 +42,7 @@ services:
     restart: unless-stopped
 
   web:
+    image: ghcr.io/shane-lockhoof07/hsa-frontend:${HSA_VERSION:-latest}
     build: ./frontend
     ports:
       - "${WEB_PORT:-8090}:8080"

@@ -38,7 +38,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: localhost:32000/hsa-api:latest
+          image: ghcr.io/shane-lockhoof07/hsa-api:latest
           imagePullPolicy: Always
           args: ["serve"]
           ports:
@@ -47,6 +47,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+          # HSA_UPDATER_URL and HSA_UPDATER_TOKEN, for the Update button
+          # (github.com/shane-lockhoof07/updater). Optional.
+          envFrom:
+            - secretRef: { name: hsa-updater, optional: true }
           env:
             - { name: DB_PATH, value: /var/lib/hsa/hsa.db }
             - { name: HSA_DIR, value: /data/hsa }

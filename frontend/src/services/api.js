@@ -111,4 +111,6 @@ export const api = {
   jobs: () => get("/admin/jobs"),
   setSchedule: (window, timezone) => put("/admin/jobs/schedule", { window, timezone }),
   runNow: () => post("/admin/jobs/run-now"),
+  update: () => get("/admin/update"),
+  startUpdate: (to) => post("/admin/update", { to }),
 };
