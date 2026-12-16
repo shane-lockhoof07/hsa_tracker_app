@@ -10,6 +10,8 @@ RUN npm run build
 
 # nginx as uid 101 on 8080: no root, no privileged port.
 FROM ${NGINX_IMAGE}
+# Security fixes released after the pinned base image.
+RUN apk upgrade --no-cache
 # The official image starts as root and writes under /run and /var/cache. This
 # one is uid 101 with a read-only root: the pid and temp files go to /tmp.
 RUN sed -i -e '/^user /d' -e 's|^pid .*|pid /tmp/nginx.pid;|' \
