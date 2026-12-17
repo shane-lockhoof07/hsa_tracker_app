@@ -14,7 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr p
 WORKDIR /app
 COPY requirements.lock .
 # Every package pinned by hash: a tampered or substituted wheel fails here.
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+# Then pip goes (with the spare copy in ensurepip): nothing installs at run
+# time, and its old bundled libraries are what scanners flag.
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && python -m pip uninstall -y -q pip && rm -rf /usr/local/lib/python3*/ensurepip
 COPY main.py qualification.py ./
 COPY worker ./worker
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin worker
