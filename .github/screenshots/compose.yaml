@@ -1,0 +1,8 @@
+# The demo for screenshots, on top of docker-compose.yaml: made-up data, plain http.
+services:
+  api:
+    environment:
+      HSA_DEMO: "true"
+      COOKIE_SECURE: "false"
+  web:
+    ports: !override ["127.0.0.1:${SHOTS_PORT:-8080}:8080"]
