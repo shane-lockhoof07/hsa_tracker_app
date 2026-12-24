@@ -1,0 +1,33 @@
+{
+  "_comment": "Pages the screenshot workflow can take. A page is taken when its 'view', anything the view imports, or one of its 'files' (a path, or a folder ending in /) changed. 'click' presses the button, tab or link with that exact text first, or each in a list in turn; 'css=...' for anything else. 'wide' adds a 1280px shot. 'as' picks another demo account. 'default' is used when a 'global' file, which every page uses, changed.",
+  "default": ["receipts", "upload"],
+  "max": 3,
+  "src": "frontend/src/",
+  "global": [
+    "frontend/src/App.vue",
+    "frontend/src/main.js",
+    "frontend/src/router/",
+    "frontend/index.html",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/vite.config.js"
+  ],
+  "signIn": {
+    "path": "/api/auth/login",
+    "headers": {"X-Requested-With": "hsa"},
+    "accounts": {
+      "default": {"username": "riley", "password": "demo-riley-pass"},
+      "admin": {"username": "admin", "password": "demo-admin-pass"}
+    }
+  },
+  "pages": [
+    {"name": "receipts", "route": "/receipts", "view": "frontend/src/views/Receipts.vue", "wide": true},
+    {"name": "receipt", "route": "/receipts", "view": "frontend/src/components/ReceiptDialog.vue", "click": "css=tbody tr", "wide": true},
+    {"name": "upload", "route": "/upload", "view": "frontend/src/views/Upload.vue"},
+    {"name": "deduct", "route": "/deduct", "view": "frontend/src/views/Deduct.vue", "wide": true},
+    {"name": "account", "route": "/account", "view": "frontend/src/views/Account.vue"},
+    {"name": "admin", "route": "/admin", "view": "frontend/src/views/Admin.vue", "wide": true, "as": "admin"},
+    {"name": "admin-ai", "route": "/admin", "view": "frontend/src/components/AdminAI.vue", "click": "AI", "wide": true, "as": "admin"},
+    {"name": "admin-update", "route": "/admin", "view": "frontend/src/components/UpdatePanel.vue", "click": "Updates", "as": "admin"}
+  ]
+}

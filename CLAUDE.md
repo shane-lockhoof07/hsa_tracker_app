@@ -62,7 +62,9 @@ touching anything that calls a model.
 - `service-ocr/`: Python 3.12 on Linux. `pip install --require-hashes -r requirements.lock`,
   `pip install pytest pytest-asyncio`, `pytest -q`. No keys or network needed.
 - `frontend/`: `npm ci`, `npm run build`. There are no frontend tests: say what you checked by
-  hand and what you could not (how it looks on a phone).
+  hand and what you could not (how it looks on a phone). A PR that changes `frontend/`
+  gets before/after screenshots of the demo in a comment (`.github/screenshots/`); a new view
+  needs adding to `pages.json` there.
 
 ## Style
 
