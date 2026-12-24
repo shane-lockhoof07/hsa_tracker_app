@@ -29,7 +29,8 @@
         </v-list>
         <template #append>
           <v-list nav>
-            <v-list-item prepend-icon="mdi-account-circle" :title="session.user.display_name" to="/account" />
+            <v-list-item prepend-icon="mdi-account-circle" title="Account" :subtitle="session.user.display_name" to="/account" />
+            <v-list-item v-if="session.isAdmin" prepend-icon="mdi-shield-account-outline" title="Administration" to="/admin" />
             <v-list-item prepend-icon="mdi-logout" title="Sign out" @click="signOut" />
           </v-list>
         </template>
@@ -54,7 +55,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
+import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { session } from "./stores/session";
 import { whenSignedOut } from "./services/api";
@@ -62,16 +63,11 @@ import { whenSignedOut } from "./services/api";
 const router = useRouter();
 const drawer = ref(true);
 
-const menu = computed(() => {
-  const items = [
-    { title: "Receipts", icon: "mdi-receipt-text-outline", to: "/receipts" },
-    { title: "Upload", icon: "mdi-cloud-upload-outline", to: "/upload" },
-    { title: "Reimburse", icon: "mdi-calculator", to: "/deduct" },
-    { title: "Account", icon: "mdi-account-group-outline", to: "/account" },
-  ];
-  if (session.isAdmin) items.push({ title: "Administration", icon: "mdi-shield-account-outline", to: "/admin" });
-  return items;
-});
+const menu = [
+  { title: "Receipts", icon: "mdi-receipt-text-outline", to: "/receipts" },
+  { title: "Upload", icon: "mdi-cloud-upload-outline", to: "/upload" },
+  { title: "Reimburse", icon: "mdi-calculator", to: "/deduct" },
+];
 
 async function signOut() {
   await session.logout();
