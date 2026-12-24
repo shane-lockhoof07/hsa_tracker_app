@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: api-go/go.mod
+          cache-dependency-path: api-go/go.sum
       - run: go mod verify
       - run: go vet ./...
       - run: go test ./...
