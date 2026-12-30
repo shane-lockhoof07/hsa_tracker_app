@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"errors"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,5 +192,63 @@ func TestFileHeaders(t *testing.T) {
 	if r.Code != 200 || h.Get("Content-Type") != "application/pdf" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Content-Security-Policy") != "sandbox" {
 		t.Fatalf("%d %v", r.Code, h)
+	}
+}
+
+// An upload is held once: not in the form, then again while it is read.
+func TestAnUploadIsHeldOnce(t *testing.T) {
+	const size = 19 << 20
+	body, ct := multipartBody("r.png", append([]byte(pngMagic), make([]byte, size)...))
+	r := httptest.NewRequest("POST", "/", body)
+	r.Header.Set("Content-Type", ct)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	name, data, err := uploadedFile(r)
+	runtime.ReadMemStats(&after)
+	if err != nil || name != "r.png" || len(data) != size+len(pngMagic) {
+		t.Fatal(name, len(data), err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > size+4<<20 {
+		t.Fatalf("allocated %d MB for a 19 MB file", n>>20)
+	}
+}
+
+func TestUploadsThatAreNotOneGoodFile(t *testing.T) {
+	w := newWorld(t)
+	form := func(field, name string, data []byte) (*bytes.Buffer, string) {
+		b := &bytes.Buffer{}
+		mw := multipart.NewWriter(b)
+		mw.WriteField("note", "before the file")
+		if name == "" {
+			mw.WriteField(field, string(data))
+		} else {
+			p, _ := mw.CreateFormFile(field, name)
+			p.Write(data)
+		}
+		mw.Close()
+		return b, mw.FormDataContentType()
+	}
+	png := []byte(pngMagic + "x")
+	for _, c := range []struct {
+		why, field, name string
+		data             []byte
+		cut, want        int
+	}{
+		{"a good one", "file", "r.png", png, 0, 201},
+		{"another field", "photo", "r.png", png, 0, 400},
+		{"text, not a file", "file", "", png, 0, 400},
+		{"empty", "file", "r.png", nil, 0, 400},
+		{"just over the limit", "file", "r.png", make([]byte, MaxUpload+1), 0, 400},
+		{"far over the limit", "file", "r.png", make([]byte, MaxUpload+2<<20), 0, 413},
+		{"cut off", "file", "r.png", png, 20, 413},
+	} {
+		b, ct := form(c.field, c.name, c.data)
+		b.Truncate(b.Len() - c.cut)
+		if r := w.do("owner", "POST", w.acct("/receipts"), b, ct); r.Code != c.want {
+			t.Errorf("%s: %d, want %d: %s", c.why, r.Code, c.want, r.Body)
+		}
+	}
+	if r := w.do("owner", "POST", w.acct("/receipts"), strings.NewReader("{}"), "application/json"); r.Code != 413 {
+		t.Errorf("not a form: %d", r.Code)
 	}
 }

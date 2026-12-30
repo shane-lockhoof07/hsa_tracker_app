@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -101,23 +102,19 @@ func (s *Server) getReceipt(w http.ResponseWriter, r *http.Request, rq *req) {
 // removes the file again, so no upload can leave an orphan behind.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, rq *req) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxUpload+1<<20)
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
+	filename, data, err := uploadedFile(r)
+	if errors.Is(err, http.ErrMissingFile) {
+		s.fail(w, http.StatusBadRequest, "No file in the request", nil)
+		return
+	} else if err != nil {
 		s.fail(w, http.StatusRequestEntityTooLarge, "The file is too large (20 MB at most)", nil)
 		return
 	}
-	defer r.MultipartForm.RemoveAll()
-	f, header, err := r.FormFile("file")
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "No file in the request", nil)
-		return
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxUpload+1))
-	if err != nil || len(data) == 0 || len(data) > MaxUpload {
+	if len(data) == 0 || len(data) > MaxUpload {
 		s.fail(w, http.StatusBadRequest, "The file is empty or too large", nil)
 		return
 	}
-	rec, err := s.AddReceipt(r.Context(), rq.Account, rq.User.ID, header.Filename, data)
+	rec, err := s.AddReceipt(r.Context(), rq.Account, rq.User.ID, filename, data)
 	var dup *DuplicateError
 	var unusable *UnusableError
 	var reading *ReadingError
@@ -134,6 +131,38 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, rq *req) {
 		s.readingFailed(w, reading.Err)
 	default:
 		s.fail(w, 500, "", err)
+	}
+}
+
+// uploadedFile reads the form's "file" straight into one buffer of the right
+// size. ParseMultipartForm would write it to disk or memory first, and reading
+// it from there into a growing buffer took three times its size.
+func uploadedFile(r *http.Request) (name string, data []byte, err error) {
+	form, err := r.MultipartReader()
+	if err != nil {
+		return "", nil, err
+	}
+	for {
+		part, err := form.NextPart()
+		if err == io.EOF {
+			return "", nil, http.ErrMissingFile
+		} else if err != nil {
+			return "", nil, err
+		}
+		if part.FormName() != "file" || part.FileName() == "" {
+			continue
+		}
+		size := r.ContentLength // a little more than the file
+		if size < 0 || size > MaxUpload {
+			size = MaxUpload
+		}
+		// ReadFrom wants some room left to see the end without growing.
+		buf := bytes.NewBuffer(make([]byte, 0, size+1+bytes.MinRead))
+		if _, err = buf.ReadFrom(io.LimitReader(part, MaxUpload+1)); err == nil {
+			// Past the limit: the rest is only read to see if it ends.
+			_, err = io.Copy(io.Discard, part)
+		}
+		return part.FileName(), buf.Bytes(), err
 	}
 }
 
