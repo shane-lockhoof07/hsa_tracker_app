@@ -42,6 +42,9 @@ func Open(dbPath string) (*sql.DB, error) {
 	// One writer at a time is SQLite's rule anyway; a small pool keeps readers
 	// concurrent under WAL without piling up blocked writers.
 	conn.SetMaxOpenConns(4)
+	// Keep all of them: Go's default closes every connection past two, and
+	// opening one again costs more than most queries.
+	conn.SetMaxIdleConns(4)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.PingContext(ctx); err != nil {
