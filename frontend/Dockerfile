@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
-RUN npm run build
+RUN npm run build && find dist/assets -name '*.js' -o -name '*.css' | xargs gzip -9 -k
 
 # nginx as uid 101 on 8080: no root, no privileged port.
 FROM ${NGINX_IMAGE}
