@@ -83,7 +83,7 @@ type world struct {
 
 // testHash is a real hash of a password no test uses; sessions are made
 // directly, and tests that sign in set their own password.
-var testHash, _ = auth.Hash("not-a-password-any-test-uses")
+var testHash, _ = auth.Hash(context.Background(), "not-a-password-any-test-uses")
 
 func newWorld(t *testing.T) *world {
 	t.Helper()

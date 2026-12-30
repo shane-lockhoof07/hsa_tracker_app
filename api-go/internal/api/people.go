@@ -36,7 +36,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, rq *req) {
 		hash = u.PasswordHash
 	}
 	// Always verify, even for an unknown user, so timing reveals nothing.
-	if !auth.Verify(hash, in.Password) {
+	ok, err := auth.Verify(ctx, hash, in.Password)
+	if err != nil {
+		s.hashFailed(w, err)
+		return
+	}
+	if !ok {
 		s.LoginByUser.Hit(name)
 		s.audit(ctx, rq, "login.failed", "user", "", map[string]any{"username": name})
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
@@ -59,6 +64,16 @@ func (s *Server) throttled(w http.ResponseWriter, r *http.Request, rq *req, name
 	s.audit(r.Context(), rq, "login.throttled", "user", "", map[string]any{"username": name})
 	w.Header().Set("Retry-After", strconv.Itoa(wait))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts. Try again later."})
+}
+
+// hashFailed answers when a password couldn't be hashed or checked.
+func (s *Server) hashFailed(w http.ResponseWriter, err error) {
+	if errors.Is(err, auth.ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		s.fail(w, http.StatusServiceUnavailable, "Too many people are signing in at once. Try again in a moment.", nil)
+		return
+	}
+	s.fail(w, http.StatusBadRequest, err.Error(), nil)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, rq *req) {
@@ -105,15 +120,20 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, rq *req)
 		s.throttled(w, r, rq, name, wait)
 		return
 	}
-	if !auth.Verify(rq.User.PasswordHash, in.Current) {
+	ok, err := auth.Verify(ctx, rq.User.PasswordHash, in.Current)
+	if err != nil {
+		s.hashFailed(w, err)
+		return
+	}
+	if !ok {
 		s.LoginByUser.Hit(name)
 		s.audit(ctx, rq, "password.change_failed", "user", rq.User.ID, nil)
 		s.fail(w, http.StatusBadRequest, "The current password is wrong", nil)
 		return
 	}
-	hash, err := auth.Hash(in.New)
+	hash, err := auth.Hash(ctx, in.New)
 	if err != nil {
-		s.fail(w, http.StatusBadRequest, err.Error(), nil)
+		s.hashFailed(w, err)
 		return
 	}
 	if err := s.Users.SetPassword(ctx, rq.User.ID, hash); err != nil {
@@ -302,9 +322,9 @@ func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request, rq *req
 		s.fail(w, http.StatusBadRequest, "Username: 2-32 of a-z 0-9 . _ - ; a display name; role admin or member", nil)
 		return
 	}
-	hash, err := auth.Hash(in.Password)
+	hash, err := auth.Hash(r.Context(), in.Password)
 	if err != nil {
-		s.fail(w, http.StatusBadRequest, err.Error(), nil)
+		s.hashFailed(w, err)
 		return
 	}
 	u, err := s.Users.Create(r.Context(), in.Username, in.DisplayName, hash, in.Role)
@@ -383,9 +403,9 @@ func (s *Server) adminResetPassword(w http.ResponseWriter, r *http.Request, rq *
 		notFound(w, "User")
 		return
 	}
-	hash, err := auth.Hash(in.Password)
+	hash, err := auth.Hash(r.Context(), in.Password)
 	if err != nil {
-		s.fail(w, http.StatusBadRequest, err.Error(), nil)
+		s.hashFailed(w, err)
 		return
 	}
 	if err := s.Users.SetPassword(ctx, u.ID, hash); err != nil {

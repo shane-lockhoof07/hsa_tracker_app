@@ -327,7 +327,7 @@ func createAdmin(args []string) error {
 		}
 		pw = string(a)
 	}
-	hash, err := auth.Hash(pw)
+	hash, err := auth.Hash(context.Background(), pw)
 	if err != nil {
 		return err
 	}
