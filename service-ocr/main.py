@@ -5,20 +5,22 @@ key to use, and gets back the structured reading and its token usage. It
 stores nothing and holds no keys of its own. Only the API can reach it (see
 the NetworkPolicy), and it reaches only the model providers.
 
-    POST /v1/read   multipart: file=<receipt>, spec=<JSON>
-    POST /v1/test   JSON spec: checks a key and model without reading anything
+    POST /v1/read     multipart: file=<receipt>, spec=<JSON>
+    POST /v1/preview  the receipt as the body; answers a small JPEG to show
+    POST /v1/test     JSON spec: checks a key and model without reading anything
     GET  /health
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
 
-from worker import receipt
+from worker import images, receipt
 from worker.base import ProviderError
 from worker.images import MAX_BYTES, BadUpload
 
@@ -56,6 +58,20 @@ async def read(file: UploadFile = File(...), spec: str = Form(...)):
         return JSONResponse({"error_class": "bad_upload", "detail": str(exc)}, status_code=400)
     except ProviderError as exc:
         return _provider_error(exc)
+
+
+@app.post("/v1/preview")
+async def preview(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BYTES:
+            break
+    try:
+        small = await asyncio.to_thread(images.preview, bytes(data))
+    except BadUpload as exc:
+        return JSONResponse({"error_class": "bad_upload", "detail": str(exc)}, status_code=400)
+    return Response(small, media_type="image/jpeg")
 
 
 @app.post("/v1/test")
