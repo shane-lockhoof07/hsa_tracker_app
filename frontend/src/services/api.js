@@ -90,6 +90,7 @@ export const api = {
   confirm: (id) => post(`/receipts/${id}/confirm`),
   suggestion: (id, action) => post(`/receipts/${id}/suggestion`, { action }),
   labelItems: (id, items) => put(`/receipts/${id}/items`, { items }),
+  previewUrl: (id) => `${BASE}/receipts/${id}/preview`,
   fileUrl: (id) => `${BASE}/receipts/${id}/file`,
 
   // admin

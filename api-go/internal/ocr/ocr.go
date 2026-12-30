@@ -143,6 +143,25 @@ func fileRequest(ctx context.Context, url, filename string, data []byte, fields 
 	return req, nil
 }
 
+// Preview returns a small JPEG of a receipt photo of size bytes.
+func (c *Client) Preview(ctx context.Context, photo io.Reader, size int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/preview", photo)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, &WorkerError{Class: "worker_unreachable"}
+	}
+	defer resp.Body.Close()
+	small, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.HasPrefix(small, []byte{0xFF, 0xD8, 0xFF}) {
+		return nil, &WorkerError{Class: "no_preview", Status: resp.StatusCode}
+	}
+	return small, nil
+}
+
 // Test checks a key and model without reading anything.
 func (c *Client) Test(ctx context.Context, spec ai.Spec) error {
 	b, _ := json.Marshal(spec)

@@ -180,6 +180,9 @@ func serve(log *slog.Logger) error {
 		DemoAll:       &auth.Window{Limit: 300, Span: time.Minute},
 		DemoWrites:    &auth.Window{Limit: 40, Span: time.Minute},
 	}
+	if !isDemo { // the demo runs without a worker
+		srv.Previews = worker
+	}
 	srv.Updates = &updater.Service{Version: version, Command: os.Getenv("HSA_UPDATE_COMMAND"), BacksUp: true,
 		Releases: "https://github.com/shane-lockhoof07/hsa_tracker_app/releases",
 		Guide:    "https://github.com/shane-lockhoof07/hsa_tracker_app#update"}

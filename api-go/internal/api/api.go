@@ -61,6 +61,7 @@ type Server struct {
 	AI       *ai.Store
 	Reader   ReceiptReader // the ocr.Runner
 	Worker   ocr.Worker    // for "test this provider"
+	Previews Previewer     // nil: previews are the original files
 	Jobs     *jobs.Queue
 	Updates  *updater.Service
 	Log      *slog.Logger
@@ -115,6 +116,11 @@ type ReceiptReader interface {
 	Read(ctx context.Context, who ocr.Who, route, tier, filename string, data []byte) (*ocr.Reading, error)
 }
 
+// Previewer makes a small JPEG of a receipt photo (the worker does).
+type Previewer interface {
+	Preview(ctx context.Context, photo io.Reader, size int64) ([]byte, error)
+}
+
 // req is what the guard hands a handler.
 type req struct {
 	User    *users.User
@@ -162,6 +168,7 @@ func (s *Server) Routes() []Route {
 
 		{"GET", "/api/receipts/{id}", ReceiptRead, s.getReceipt},
 		{"GET", "/api/receipts/{id}/file", ReceiptRead, s.file},
+		{"GET", "/api/receipts/{id}/preview", ReceiptRead, s.preview},
 		{"PUT", "/api/receipts/{id}", ReceiptWrite, s.update},
 		{"DELETE", "/api/receipts/{id}", ReceiptWrite, s.remove},
 		{"POST", "/api/receipts/{id}/restore", ReceiptWrite, s.restore},

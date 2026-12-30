@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -484,6 +485,60 @@ func (s *Server) deduct(w http.ResponseWriter, r *http.Request, rq *req) {
 	writeJSON(w, http.StatusOK, listJSON(chosen))
 }
 
+// previewOver: a photo up to this size is shown as it is.
+const previewOver = 300 << 10
+
+// preview is the receipt's photo, small enough to show in the page: a phone's
+// photo is several MB, and the page shows it about 500 pixels wide. If no
+// preview can be made, it is the original.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request, rq *req) {
+	abs, err := s.Files.Resolve(rq.Receipt.ImagePath)
+	if err != nil {
+		notFound(w, "File")
+		return
+	}
+	if strings.EqualFold(filepath.Ext(abs), ".pdf") {
+		// The page offers to open it instead, without downloading it first.
+		s.fail(w, http.StatusUnsupportedMediaType, "A PDF has no preview", nil)
+		return
+	}
+	small, err := s.smallPhoto(r.Context(), abs)
+	if err != nil {
+		s.Log.Warn("no preview, sending the original", "receipt", rq.Receipt.ID, "err", err)
+	}
+	if small == nil {
+		s.file(w, r, rq)
+		return
+	}
+	fileHeaders(w, "image/jpeg")
+	w.Header().Set("Content-Length", strconv.Itoa(len(small)))
+	w.Write(small)
+}
+
+// smallPhoto is nil when the photo itself is small, or gone.
+func (s *Server) smallPhoto(ctx context.Context, abs string) ([]byte, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, nil // file says so
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || s.Previews == nil || info.Size() <= previewOver {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return s.Previews.Preview(ctx, f, info.Size())
+}
+
+// fileHeaders: a receipt is never cached, and never rendered as a page of
+// this origin, so a hostile PDF or SVG can't run script with the user's session.
+func fileHeaders(w http.ResponseWriter, ctype string) {
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+}
+
 func (s *Server) file(w http.ResponseWriter, r *http.Request, rq *req) {
 	abs, err := s.Files.Resolve(rq.Receipt.ImagePath)
 	if err != nil {
@@ -494,10 +549,6 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request, rq *req) {
 	if !ok {
 		ctype = "application/octet-stream"
 	}
-	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Cache-Control", "private, no-store")
-	// Never rendered as a page of this origin: a hostile PDF or SVG can't
-	// run script with the user's session.
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	fileHeaders(w, ctype)
 	http.ServeFile(w, r, abs)
 }

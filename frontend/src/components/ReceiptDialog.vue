@@ -32,7 +32,10 @@
         <v-row>
           <v-col cols="12" md="5">
             <div class="preview">
-              <img v-if="r.has_image && !imageFailed" :src="api.fileUrl(r.id)" alt="The receipt" @error="imageFailed = true" />
+              <!-- A small copy; the link opens the photo itself, to zoom in on -->
+              <a v-if="r.has_image && !imageFailed" :href="api.fileUrl(r.id)" target="_blank" rel="noopener" title="Open the full-size photo">
+                <img :src="api.previewUrl(r.id)" alt="The receipt" @error="imageFailed = true" />
+              </a>
               <div v-else-if="r.has_image" class="text-center pa-6">
                 <v-icon size="48">mdi-file-pdf-box</v-icon>
                 <div class="my-2">This receipt is a PDF.</div>
@@ -218,6 +221,9 @@ watch(() => props.id, load, { immediate: true });
   align-items: center;
   justify-content: center;
   background: #fafafa;
+}
+.preview a {
+  display: flex;
 }
 .preview img {
   max-width: 100%;
