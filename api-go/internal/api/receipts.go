@@ -374,16 +374,15 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, rq *req) {
 		}
 		rec.ImagePath = moved
 	}
+	// A person acted on it: from now on the overnight pass only suggests.
+	now := s.now().UTC()
+	rec.LockedAt = &now
 	if err := s.Store.Update(r.Context(), rec); err != nil {
 		s.undoMove(rec.ImagePath, oldPath)
 		s.fail(w, 500, "", err)
 		return
 	}
-	// A person acted on it: from now on the overnight pass only suggests.
 	s.labelEdits(r, rq, before, rec)
-	now := s.now().UTC()
-	s.Store.Lock(r.Context(), rec.ID, now)
-	rec.LockedAt = &now
 	writeJSON(w, http.StatusOK, toJSON(rec))
 }
 

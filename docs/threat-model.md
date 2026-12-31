@@ -98,8 +98,9 @@ statuses) and never executed.
 ### Backups
 - A consistent database snapshot every night, synced with the receipts to an
   encrypted remote: nothing readable leaves the house. The sync refuses to run
-  from an empty source (which would delete the backup) and keeps 30 days of
-  replaced versions.
+  when the volume has no receipts, or lacks more than a few that the backup has
+  (a lost disk would otherwise empty the backup), and keeps deleted and replaced
+  files for 30 days from the day they went.
 
 ## Known gaps
 

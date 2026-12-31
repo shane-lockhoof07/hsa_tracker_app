@@ -8,6 +8,9 @@
 //   - Disagrees, receipt confirmed or edited by a person (locked): nothing
 //     changes; the strong reading is attached as a *suggestion* the person
 //     can accept or dismiss.
+//
+// What counts is what a person did by the time the reading is in, not when it
+// started. A receipt deleted meanwhile stays as it is.
 package refine
 
 import (
@@ -45,8 +48,6 @@ type Refiner struct {
 type Payload struct {
 	ReceiptID int64 `json:"receipt_id"`
 }
-
-func strp(s string) *string { return &s }
 
 // ToReading converts a worker result into the stored reading shape.
 func ToReading(r ocr.Result, fallbackDate string) store.Reading {
@@ -125,50 +126,38 @@ func (f *Refiner) Handle(ctx context.Context, j jobs.Job) error {
 		return err
 	}
 
-	strong := ToReading(reading.Result, rec.Date)
+	// The reading took a while, and people may have acted on the receipt since:
+	// from here on only its current state counts, not rec.
 	ext := store.Extraction{ReceiptID: rec.ID, Tier: ai.Strong, ProviderKind: reading.Kind, Model: reading.Model,
-		PromptVersion: reading.PromptVersion, Result: strong, CostMicros: reading.CostMicros, JobID: jobRef}
-	if err := f.Store.AddExtraction(ctx, &ext); err != nil {
-		return err
-	}
-
-	if !Differs(current(rec), strong) {
-		if err := f.Store.SetExtraction(ctx, rec.ID, ext.ID, strong.Confidence); err != nil {
-			return err
+		PromptVersion: reading.PromptVersion, CostMicros: reading.CostMicros, JobID: jobRef}
+	var before store.Receipt
+	var path string
+	err = f.Store.Reconcile(ctx, &ext, func(now store.Receipt) (store.Outcome, string) {
+		before, path = now, now.ImagePath
+		ext.Result = ToReading(reading.Result, now.Date)
+		switch {
+		case now.DeletedAt != nil:
+			return store.Keep, path
+		case !Differs(current(now), ext.Result):
+			return store.Agree, path
+		case now.LockedAt != nil || now.Used:
+			// A person has the last word: suggest, never overwrite.
+			return store.Suggest, path
 		}
-		if rec.ReviewReason != nil && *rec.ReviewReason == "low_confidence" {
-			return f.Store.SetReview(ctx, rec.ID, false, nil)
+		// Untouched by a person: the strong reading wins, flagged for a check.
+		// The file follows the receipt's year; if it can't, it stays put.
+		if year := (store.Receipt{Date: ext.Result.Date}).Year(); year != now.Year() && path != "" {
+			if moved, err := f.Files.Move(path, files.Unused, year); err == nil {
+				path = moved
+			}
 		}
-		return nil
+		return store.Take, path
+	})
+	if err != nil && path != before.ImagePath {
+		f.Files.Move(path, files.Unused, before.Year())
 	}
-
-	if rec.LockedAt != nil {
-		// A person has the last word: suggest, never overwrite.
-		b, _ := json.Marshal(strong)
-		if err := f.Store.SetSuggestion(ctx, rec.ID, strp(string(b))); err != nil {
-			return err
-		}
-		return f.Store.SetReview(ctx, rec.ID, true, strp("suggestion"))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // gone since: nothing to refine
 	}
-
-	// Untouched by a person: the strong reading wins, flagged for a check.
-	oldYear := rec.Year()
-	total, _ := money.FromFloat(strong.Total)
-	rec.Vendor, rec.Date, rec.Total, rec.Status = strong.Vendor, strong.Date, total, strong.Status
-	oldPath := rec.ImagePath
-	if rec.Year() != oldYear && !rec.Used && rec.ImagePath != "" {
-		if moved, err := f.Files.Move(rec.ImagePath, files.Unused, rec.Year()); err == nil {
-			rec.ImagePath = moved
-		}
-	}
-	if err := f.Store.Update(ctx, rec); err != nil {
-		if rec.ImagePath != oldPath {
-			f.Files.Move(rec.ImagePath, files.Unused, oldYear)
-		}
-		return err
-	}
-	if err := f.Store.SetExtraction(ctx, rec.ID, ext.ID, strong.Confidence); err != nil {
-		return err
-	}
-	return f.Store.SetReview(ctx, rec.ID, true, strp("refined"))
+	return err
 }

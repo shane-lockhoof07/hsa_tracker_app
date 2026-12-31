@@ -14,7 +14,14 @@
 #
 # Two remotes are expected: [gdrive] (or any backend) holding the token, and
 # the crypt remote [gdrive-crypt] on top of it. Superseded versions go to
-# _archive/ on the same remote (rclone requires --backup-dir there).
+# _archive/<date> on the same remote (rclone requires --backup-dir there) and
+# stay ARCHIVE_RETENTION_DAYS.
+#
+# The job stops, changing nothing, when the receipts volume has no receipts or
+# lacks more than a few that the backup has. After removing files on purpose,
+# run it once with ALLOW_MISSING_RECEIPTS=true (deploy/README.md, Backups).
+#
+# .github/backup-test.sh runs the script below against local folders.
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -89,6 +96,13 @@ spec:
                   value: "gdrive-crypt:_archive"
                 - name: ARCHIVE_RETENTION_DAYS
                   value: "30"
+                # The app only ever moves receipts, so files that are gone from
+                # the volume are rare. More than this many (or more than half)
+                # looks like a lost disk or a half-finished restore.
+                - name: MAX_MISSING_RECEIPTS
+                  value: "5"
+                - name: ALLOW_MISSING_RECEIPTS
+                  value: "false"
                 # rclone's cache and logs, off the read-only root.
                 - name: HOME
                   value: /tmp
@@ -160,29 +174,44 @@ data:
     cp "${RCLONE_CONFIG_SRC}" "${RCLONE_CONFIG}"
     chmod 600 "${RCLONE_CONFIG}"
 
-    # Guard: refuse to sync from an empty or missing source.
+    # Guard, part 1: refuse to sync from a source without receipts.
     #
     # `rclone sync` makes the destination match the source, so syncing from an
-    # empty directory DELETES the entire backup. That is a live risk when the
-    # receipts live on a host path: if that disk isn't mounted, or the
-    # directory is empty for any reason, an unguarded sync would silently
-    # wipe the remote. Bail out instead -- a skipped backup is recoverable, a
-    # destroyed one is not.
+    # empty directory moves the entire backup to the archive, where it expires.
+    # That is a live risk with a new or unmounted disk. Bail out instead -- a
+    # skipped backup is recoverable, a destroyed one is not.
+    #
+    # Only the receipt folders count: on an empty volume the API recreates them
+    # and writes its database snapshot to _db/, so there is always some file.
     if [ ! -d "${SRC}" ]; then
         echo "ERROR: source directory ${SRC} does not exist -- refusing to sync" >&2
         exit 1
     fi
 
-    file_count=$(find "${SRC}" -type f 2>/dev/null | wc -l | tr -d " ")
-    if [ "${file_count}" -eq 0 ]; then
-        echo "ERROR: source ${SRC} contains no files -- refusing to sync" >&2
-        echo "  A sync from an empty source would delete the remote backup." >&2
+    work=$(mktemp -d)
+    trap 'rm -rf "${work}"' EXIT
+
+    for bucket in unused used deleted; do
+        [ -d "${SRC}/${bucket}" ] || continue
+        # Names starting with a dot are uploads still being written.
+        if ! find "${SRC}/${bucket}" -type f ! -name ".*" >>"${work}/here"; then
+            echo "ERROR: cannot read all of ${SRC}/${bucket} -- refusing to sync" >&2
+            exit 1
+        fi
+    done
+    touch "${work}/here"
+
+    receipt_count=$(wc -l <"${work}/here" | tr -d " ")
+    if [ "${receipt_count}" -eq 0 ]; then
+        echo "ERROR: source ${SRC} contains no receipts -- refusing to sync" >&2
+        echo "  A sync from an empty source would empty the remote backup." >&2
         echo "  If there are genuinely no receipts yet, this is expected;" >&2
-        echo "  otherwise check that the receipts volume is mounted." >&2
+        echo "  otherwise check that the receipts volume is mounted, and" >&2
+        echo "  restore the receipts before the next backup." >&2
         exit 1
     fi
 
-    echo "  ${file_count} file(s) to back up"
+    echo "  ${receipt_count} receipt(s) to back up"
 
     # Verify the crypt remote resolves before syncing, so a bad or placeholder
     # config fails with a clear message rather than a partial transfer.
@@ -192,7 +221,34 @@ data:
         exit 1
     fi
 
-    # sync (not copy) so deletions propagate, made safe by the guard above.
+    # Guard, part 2: refuse when many receipts in the backup are gone here.
+    #
+    # Compared by file name without the folder: marking a receipt used or
+    # deleting it in the app moves its file but keeps the name. Only numbers are
+    # printed, since names can say what a receipt is for.
+    if ! rclone lsf "${DEST}" --recursive --files-only \
+            --filter "- .*" --filter "+ /{unused,used,deleted}/**" --filter "- *" \
+            >"${work}/there"; then
+        echo "ERROR: cannot list the receipts in ${DEST} -- refusing to sync" >&2
+        exit 1
+    fi
+    sed 's|.*/||' "${work}/here" | sort -u >"${work}/here.names"
+    sed 's|.*/||' "${work}/there" | sort -u >"${work}/there.names"
+    backed_up=$(wc -l <"${work}/there.names" | tr -d " ")
+    missing=$(comm -13 "${work}/here.names" "${work}/there.names" | wc -l | tr -d " ")
+    if [ "${missing}" -gt 0 ]; then
+        echo "  ${missing} of ${backed_up} receipt(s) in the backup are no longer in the source"
+    fi
+    if [ "${ALLOW_MISSING_RECEIPTS}" != "true" ] &&
+            { [ "${missing}" -gt "${MAX_MISSING_RECEIPTS}" ] || [ $((missing * 2)) -gt "${backed_up}" ]; }; then
+        echo "ERROR: too many receipts are missing from ${SRC} -- refusing to sync" >&2
+        echo "  Nothing was changed in the backup. Check that the receipts volume" >&2
+        echo "  is mounted and fully restored. If they were removed on purpose," >&2
+        echo "  run the job once with ALLOW_MISSING_RECEIPTS=true." >&2
+        exit 1
+    fi
+
+    # sync (not copy) so deletions propagate, made safe by the guards above.
     # --backup-dir diverts anything deleted or overwritten into a dated folder
     # instead of destroying it, so a bad local delete stays recoverable even
     # after it has replicated to the remote.
@@ -209,7 +265,7 @@ data:
         --stats 30s \
         --stats-one-line
 
-    # Prune archived versions older than 30 days. Without this the archive grows
+    # Prune archive folders older than the retention. Without this the archive grows
     # without bound. Failure here must not fail the backup itself -- the sync
     # above already succeeded, and that is the part that matters.
     # Nothing has been superseded yet on a fresh backup, so _archive/ does not
@@ -218,26 +274,29 @@ data:
     # quietly rather than train the eye to ignore red lines.
     if ! rclone lsd "${ARCHIVE}" >/dev/null 2>&1; then
         echo "No archive directory yet -- nothing to prune"
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${file_count} file(s)"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${receipt_count} receipt(s)"
         exit 0
     fi
 
-    # Delete first, tidy directories second.
-    #
-    # --rmdirs on the delete itself makes rclone try to remove every directory
-    # it walks, including ones still holding archived files younger than the
-    # retention window -- logging "directory not empty" ERRORs on every run that
-    # has any recent archive content. Splitting the two means rmdirs only ever
-    # sees directories the delete actually emptied.
-    echo "Pruning archived versions older than ${ARCHIVE_RETENTION_DAYS} days"
-    if ! rclone delete "${ARCHIVE}" \
-            --min-age "${ARCHIVE_RETENTION_DAYS}d" \
-            --log-level INFO; then
-        echo "WARNING: archive prune failed; backup itself succeeded" >&2
+    # A folder's name is the day its files were archived. Their own times say
+    # nothing about that: archiving keeps them, so a file last changed months
+    # ago would be deleted on the day it was archived.
+    echo "Pruning archive folders older than ${ARCHIVE_RETENTION_DAYS} days"
+    cutoff=$(date -d "@$(($(date +%s) - ARCHIVE_RETENTION_DAYS * 86400))" +%Y%m%d)
+    if ! rclone lsf "${ARCHIVE}" --dirs-only >"${work}/archive"; then
+        echo "WARNING: cannot list the archive to prune it; backup itself succeeded" >&2
     fi
+    while IFS= read -r dir; do
+        dir=${dir%/}
+        case "${dir}" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+            *) continue ;; # not made by this job
+        esac
+        if [ "$(echo "${dir}" | tr -d -)" -lt "${cutoff}" ]; then
+            echo "  removing ${dir}"
+            rclone purge "${ARCHIVE}/${dir}" --log-level NOTICE </dev/null ||
+                echo "WARNING: could not remove ${dir}; backup itself succeeded" >&2
+        fi
+    done <"${work}/archive"
 
-    # Best-effort tidy of directories left empty by the prune. Non-empty ones
-    # are expected, so this is quiet by design.
-    rclone rmdirs "${ARCHIVE}" --leave-root >/dev/null 2>&1 || true
-
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${file_count} file(s)"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Backup complete: ${receipt_count} receipt(s)"
