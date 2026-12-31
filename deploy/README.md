@@ -88,3 +88,19 @@ The API writes a consistent database snapshot to `<receipts>/_db/` every night
 at 02:00 (deployment time zone) and keeps 14 (plus the 5 newest made before updates); the backup CronJob syncs the whole
 receipts volume to an encrypted rclone remote at 02:30. Keep the
 `hsa_master_keys` value and both crypt passwords somewhere outside that remote.
+
+Files that are gone from the volume or were replaced move to `_archive/<date>` on the remote,
+where they stay for 30 days from that date.
+
+The job fails with a message, and changes nothing on the remote, when the volume has no receipts,
+or when more than 5 (or more than half) of the receipts in the backup are missing from it. That
+is what an unmounted disk or a half-finished restore looks like, so look there first:
+`kubectl -n hsa-app logs job/<name>`. If you removed the files on purpose, run it once like this:
+
+```bash
+kubectl -n hsa-app create job --from=cronjob/hsa-backup backup-once --dry-run=client -o yaml |
+  kubectl set env --local -f - ALLOW_MISSING_RECEIPTS=true -o yaml | kubectl apply -f -
+```
+
+The Update button changes only the images. A change to the backup job itself needs
+`deploy/k8s-update.sh`.

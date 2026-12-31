@@ -39,6 +39,7 @@ type fakeWorker struct {
 	err     error
 	testErr error
 	specs   []ai.Spec
+	during  func() // if set, happens while the strong model is reading
 }
 
 func (f *fakeWorker) Read(_ context.Context, spec ai.Spec, _ string, _ []byte) (*ocr.Reading, error) {
@@ -49,6 +50,9 @@ func (f *fakeWorker) Read(_ context.Context, spec ai.Spec, _ string, _ []byte) (
 	res := f.res
 	if f.strong != nil && spec.Model == "claude-sonnet-5-5" {
 		res = f.strong
+		if f.during != nil {
+			f.during()
+		}
 	}
 	r := &ocr.Reading{Result: *res, Model: spec.Model, PromptVersion: "test"}
 	r.Usage.InputTokens, r.Usage.OutputTokens = 1000, 200

@@ -75,6 +75,10 @@ jobs:
             build deploy/k8s/base > base.yaml
           docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7 \
             -strict -summary /w/base.yaml /w/deploy/k8s/demo/demo.yaml
+      - name: The backup script, against local folders
+        run: |
+          image="$(sed -n 's/^ *image: \(rclone.*\)/\1/p' deploy/k8s/base/backup.yaml)"
+          docker run --rm -v "$PWD:/w:ro" --entrypoint sh "$image" /w/.github/backup-test.sh
 
   secrets:
     runs-on: ubuntu-latest
