@@ -2,8 +2,13 @@
 
 No network and no key: providers talk to mock transports."""
 
+import asyncio
 import io
 import json
+import os
+import subprocess
+import sys
+import threading
 
 import httpx
 import httpx2
@@ -267,3 +272,79 @@ def test_http_read_and_error_mapping(monkeypatch):
 def test_no_docs_endpoints_and_health():
     assert client.get("/docs").status_code == 404 and client.get("/openapi.json").status_code == 404
     assert client.get("/health").json()["prompt_version"] == receipt.PROMPT_VERSION
+
+
+# ---------------------------------------------------- memory and waiting --
+
+def photo(w, h, *, turned=False, fmt="JPEG") -> bytes:
+    image = Image.new("RGB", (w, h), "white")
+    image.paste("red", (0, 0, w // 2, h // 2))  # one corner, to see the turn
+    exif = Image.Exif()
+    if turned:
+        exif[0x0112] = 6  # taken sideways: turn it 90 degrees clockwise
+    buf = io.BytesIO()
+    image.save(buf, format=fmt, exif=exif)
+    return buf.getvalue()
+
+
+def corners(data: bytes):
+    image = Image.open(io.BytesIO(data))
+    w, h = image.size
+    points = [(w // 4, h // 4), (3 * w // 4, h // 4), (w // 4, 3 * h // 4), (3 * w // 4, 3 * h // 4)]
+    return image.size, ["red" if image.getpixel(p)[1] < 128 else "white" for p in points]
+
+
+@pytest.mark.parametrize("size", [(3000, 2000), (6000, 4000)])  # the second decodes at half size
+def test_photos_are_turned_and_shrunk(size):
+    assert corners(images.prepare(photo(*size), pdf_ok=False)[0]) == ((2048, 1365), ["red", "white", "white", "white"])
+    turned = images.prepare(photo(*size, turned=True), pdf_ok=False)[0]
+    assert corners(turned) == ((1365, 2048), ["white", "red", "white", "white"])
+
+
+def test_small_and_odd_images_keep_their_size():
+    for mode in ("1", "L", "LA", "P", "RGBA", "RGB"):
+        out, _ = images.prepare(png(300, 200, mode), pdf_ok=False)
+        assert Image.open(io.BytesIO(out)).size == (300, 200)
+
+
+def test_a_large_photo_is_never_decoded_whole(monkeypatch):
+    decoded = []
+    monkeypatch.setattr(images.ImageOps, "exif_transpose", lambda i: decoded.append(i.size) or i)
+    load = Image.Image.thumbnail
+    monkeypatch.setattr(Image.Image, "thumbnail", lambda self, s, *a, **k: decoded.append(self.size) or load(self, s, *a, **k))
+    images.prepare(photo(8000, 6000), pdf_ok=False)
+    assert decoded[0] == (4000, 3000) and max(decoded[1:]) <= (2048, 2048)
+
+
+def test_preview_is_a_small_jpeg():
+    got = client.post("/v1/preview", content=photo(4000, 3000, turned=True))
+    assert got.status_code == 200 and got.headers["content-type"] == "image/jpeg"
+    assert corners(got.content) == ((1200, 1600), ["white", "red", "white", "white"])
+    for bad in (b"", b"<svg onload=alert(1)>", PDF, b"\xff\xd8\xff" + bytes(images.MAX_BYTES)):
+        assert client.post("/v1/preview", content=bad).status_code == 400
+
+
+def test_the_anthropic_sdk_loads_only_when_used():
+    code = "import sys, main; sys.exit('anthropic' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(main.__file__)).returncode == 0
+    assert receipt.make_provider({"kind": "anthropic", "api_key": KEY}).kind == "anthropic"
+
+
+async def test_other_requests_are_answered_while_a_photo_is_decoded(monkeypatch):
+    begun, go_on = threading.Event(), threading.Event()
+
+    def slow(data, *, pdf_ok):
+        begun.set()
+        assert go_on.wait(10)
+        raise images.BadUpload("enough")
+
+    monkeypatch.setattr(images, "prepare", slow)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://worker") as http:
+        spec = {"kind": "openai_compatible", "model": "m", "base_url": "http://127.0.0.1:1"}
+        reading = asyncio.create_task(http.post("/v1/read", files={"file": ("r.png", png())}, data={"spec": json.dumps(spec)}))
+        while not begun.is_set():
+            await asyncio.sleep(0.01)
+        assert (await http.get("/health")).status_code == 200
+        assert not reading.done()
+        go_on.set()
+        assert (await reading).status_code == 400

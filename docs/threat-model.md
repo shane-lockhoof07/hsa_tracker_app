@@ -46,7 +46,7 @@ statuses) and never executed.
   wrapper. Handlers never decide who may call them.
 - An account or receipt you don't belong to answers **404**, so ids can't be
   probed; belonging without the role answers **403**.
-- Receipt images are served only through that check, with
+- Receipt images, and the small copies the app shows, are served only through that check, with
   `Content-Security-Policy: sandbox` and `nosniff`: a hostile PDF or image
   can't run script as the user.
 - **A test generated from the route table** calls every route as a signed-out

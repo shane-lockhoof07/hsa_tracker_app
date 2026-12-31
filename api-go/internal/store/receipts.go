@@ -38,7 +38,7 @@ type Receipt struct {
 	Status    string
 	ImagePath string // relative to the receipt root
 	ImageHash string
-	RawText   string
+	RawText   string // stored for later use; not read back by Get and the lists
 	Used      bool
 	UsedDate  *time.Time
 	UseReason *string
@@ -70,8 +70,9 @@ func (r Receipt) Year() int {
 
 type Store struct{ DB *sql.DB }
 
+// raw_text is left out: nothing shows it, and it is most of a receipt's bytes.
 const cols = `id, account_id, uploaded_by, vendor, total_cents, date, hsa_status, image_path, image_hash,
-	raw_text, used, used_date, use_reason, created_at, deleted_at,
+	used, used_date, use_reason, created_at, deleted_at,
 	needs_review, review_reason, locked_at, suggestion, extraction_id, confidence`
 
 type scanner interface{ Scan(...any) error }
@@ -88,7 +89,7 @@ func scan(row scanner) (Receipt, error) {
 	var extID sql.NullInt64
 	var conf sql.NullFloat64
 	err := row.Scan(&r.ID, &r.AccountID, &by, &r.Vendor, &r.Total, &r.Date, &r.Status, &r.ImagePath,
-		&r.ImageHash, &r.RawText, &used, &usedDate, &useReason, &created, &deletedAt,
+		&r.ImageHash, &used, &usedDate, &useReason, &created, &deletedAt,
 		&needs, &reason, &locked, &sugg, &extID, &conf)
 	if err != nil {
 		return r, err

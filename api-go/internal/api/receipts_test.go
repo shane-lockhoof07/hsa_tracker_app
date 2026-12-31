@@ -2,8 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,5 +195,122 @@ func TestFileHeaders(t *testing.T) {
 	if r.Code != 200 || h.Get("Content-Type") != "application/pdf" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Content-Security-Policy") != "sandbox" {
 		t.Fatalf("%d %v", r.Code, h)
+	}
+}
+
+// An upload is held once: not in the form, then again while it is read.
+func TestAnUploadIsHeldOnce(t *testing.T) {
+	const size = 19 << 20
+	body, ct := multipartBody("r.png", append([]byte(pngMagic), make([]byte, size)...))
+	r := httptest.NewRequest("POST", "/", body)
+	r.Header.Set("Content-Type", ct)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	name, data, err := uploadedFile(r)
+	runtime.ReadMemStats(&after)
+	if err != nil || name != "r.png" || len(data) != size+len(pngMagic) {
+		t.Fatal(name, len(data), err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > size+4<<20 {
+		t.Fatalf("allocated %d MB for a 19 MB file", n>>20)
+	}
+}
+
+func TestUploadsThatAreNotOneGoodFile(t *testing.T) {
+	w := newWorld(t)
+	form := func(field, name string, data []byte) (*bytes.Buffer, string) {
+		b := &bytes.Buffer{}
+		mw := multipart.NewWriter(b)
+		mw.WriteField("note", "before the file")
+		if name == "" {
+			mw.WriteField(field, string(data))
+		} else {
+			p, _ := mw.CreateFormFile(field, name)
+			p.Write(data)
+		}
+		mw.Close()
+		return b, mw.FormDataContentType()
+	}
+	png := []byte(pngMagic + "x")
+	for _, c := range []struct {
+		why, field, name string
+		data             []byte
+		cut, want        int
+	}{
+		{"a good one", "file", "r.png", png, 0, 201},
+		{"another field", "photo", "r.png", png, 0, 400},
+		{"text, not a file", "file", "", png, 0, 400},
+		{"empty", "file", "r.png", nil, 0, 400},
+		{"just over the limit", "file", "r.png", make([]byte, MaxUpload+1), 0, 400},
+		{"far over the limit", "file", "r.png", make([]byte, MaxUpload+2<<20), 0, 413},
+		{"cut off", "file", "r.png", png, 20, 413},
+	} {
+		b, ct := form(c.field, c.name, c.data)
+		b.Truncate(b.Len() - c.cut)
+		if r := w.do("owner", "POST", w.acct("/receipts"), b, ct); r.Code != c.want {
+			t.Errorf("%s: %d, want %d: %s", c.why, r.Code, c.want, r.Body)
+		}
+	}
+	if r := w.do("owner", "POST", w.acct("/receipts"), strings.NewReader("{}"), "application/json"); r.Code != 413 {
+		t.Errorf("not a form: %d", r.Code)
+	}
+}
+
+// fakePreviews answers with small, or fails with err.
+type fakePreviews struct {
+	small []byte
+	err   error
+	got   []int64
+}
+
+func (f *fakePreviews) Preview(_ context.Context, photo io.Reader, size int64) ([]byte, error) {
+	n, _ := io.Copy(io.Discard, photo)
+	if n != size {
+		return nil, fmt.Errorf("said %d bytes, sent %d", size, n)
+	}
+	f.got = append(f.got, n)
+	return f.small, f.err
+}
+
+func TestPreviews(t *testing.T) {
+	w := newWorld(t)
+	fake := &fakePreviews{small: []byte("\xff\xd8\xffsmall")}
+	w.srv.Previews = fake
+	big := pngMagic + strings.Repeat("x", previewOver)
+	get := func(id, what string) *httptest.ResponseRecorder {
+		return w.do("viewer", "GET", "/api/receipts/"+id+"/"+what, nil, "")
+	}
+	id := w.newReceipt(big)
+	r := get(id, "preview")
+	if r.Code != 200 || r.Body.String() != string(fake.small) || r.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("%d %q %v", r.Code, r.Body, r.Header())
+	}
+	if len(fake.got) != 1 || fake.got[0] != int64(len(big)) {
+		t.Fatalf("the worker got %v", fake.got)
+	}
+	// As private as the file itself.
+	file := get(id, "file")
+	for _, h := range []string{"Cache-Control", "Content-Security-Policy", "X-Content-Type-Options"} {
+		if r.Header().Get(h) == "" || r.Header().Get(h) != file.Header().Get(h) {
+			t.Errorf("%s: %q, the file has %q", h, r.Header().Get(h), file.Header().Get(h))
+		}
+	}
+	// No preview: the original, as before.
+	fake.err, fake.small = errors.New("the worker is down"), nil
+	if r := get(id, "preview"); r.Code != 200 || r.Body.String() != big || r.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("%d, %d bytes, %v", r.Code, r.Body.Len(), r.Header())
+	}
+	// A small photo doesn't need one, and a PDF has none.
+	n := len(fake.got)
+	w.reader.res.Vendor = "Clinic"
+	if r := get(w.newReceipt("tiny"), "preview"); r.Code != 200 || !strings.HasSuffix(r.Body.String(), "tiny") {
+		t.Fatalf("%d %q", r.Code, r.Body)
+	}
+	w.reader.res.Vendor = "Dentist"
+	if r := get(w.newReceipt("%PDF-1.4"+big), "preview"); r.Code != 415 {
+		t.Fatalf("PDF: %d", r.Code)
+	}
+	if len(fake.got) != n {
+		t.Fatal("asked the worker for nothing")
 	}
 }

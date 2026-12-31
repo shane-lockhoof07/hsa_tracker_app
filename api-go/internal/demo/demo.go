@@ -238,7 +238,7 @@ func (w World) Reset(ctx context.Context) error {
 	us := users.Store{DB: w.DB}
 	ids := map[string]string{}
 	for _, a := range Accounts {
-		h, err := auth.Hash(a.Password)
+		h, err := auth.Hash(ctx, a.Password)
 		if err != nil {
 			return err
 		}

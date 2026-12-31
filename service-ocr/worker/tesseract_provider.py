@@ -7,6 +7,7 @@ pass with a real model).
 
 from __future__ import annotations
 
+import asyncio
 import re
 
 from worker.base import Usage, VisionResult
@@ -43,7 +44,7 @@ class TesseractProvider:
     async def extract_raw(self, data: bytes) -> VisionResult:
         import pytesseract
 
-        text = pytesseract.image_to_string(images.as_image(data))
+        text = await asyncio.to_thread(lambda: pytesseract.image_to_string(images.as_image(data)))
         return VisionResult(data=parse_text(text), usage=Usage(), model="tesseract")
 
     async def test(self, model: str) -> None:

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func cookie(tok string) *http.Cookie { return &http.Cookie{Name: auth.CookieName
 
 // withPassword gives persona a real password.
 func (w *world) withPassword(who, pw string) {
-	h, err := auth.Hash(pw)
+	h, err := auth.Hash(context.Background(), pw)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -219,5 +220,13 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 		if _, err := w.srv.Store.DB.Exec(q); err == nil || !strings.Contains(err.Error(), "append-only") {
 			t.Errorf("%s: %v", q, err)
 		}
+	}
+}
+
+func TestABusySignInSaysTryAgain(t *testing.T) {
+	w, r := newWorld(t), httptest.NewRecorder()
+	w.srv.hashFailed(r, auth.ErrBusy)
+	if r.Code != 503 || r.Header().Get("Retry-After") == "" || !strings.Contains(r.Body.String(), "Try again") {
+		t.Fatalf("%d %v %s", r.Code, r.Header(), r.Body)
 	}
 }

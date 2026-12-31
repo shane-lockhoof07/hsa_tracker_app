@@ -7,11 +7,11 @@ returning free-form JSON, so there is nothing to parse out of prose.
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from qualification import log_classification, summarize_qualification
 from worker import images
-from worker.anthropic_provider import AnthropicProvider
 from worker.base import ProviderError, VisionRequest
 from worker.model_hub import ModelHubProvider
 from worker.openai_compat import OpenAICompatibleProvider
@@ -95,6 +95,10 @@ def make_provider(spec: dict):
     if kind == "anthropic":
         if not spec.get("api_key"):
             raise ProviderError("no_key")
+        # Here, not above: the SDK is most of the worker's start-up time and
+        # memory, and only this provider needs it.
+        from worker.anthropic_provider import AnthropicProvider
+
         return AnthropicProvider(spec["api_key"], spec.get("base_url") or None)
     if kind == "openai_compatible":
         if not spec.get("base_url"):
@@ -114,11 +118,15 @@ def make_provider(spec: dict):
 async def read(spec: dict, data: bytes, *, provider=None) -> dict:
     """Read one receipt with the provider in spec. Returns the summary the API
     stores, plus usage and the model that actually answered."""
-    provider = provider or make_provider(spec)
+    # Whatever takes a while without waiting (loading the SDK, decoding a photo)
+    # runs in a thread, so the worker keeps answering.
+    provider = provider or await asyncio.to_thread(make_provider, spec)
     if provider.kind == "tesseract":
         result = await provider.extract_raw(data)
     else:
-        content, media_type = images.prepare(data, pdf_ok=getattr(provider, "reads_pdf", False))
+        content, media_type = await asyncio.to_thread(
+            images.prepare, data, pdf_ok=getattr(provider, "reads_pdf", False)
+        )
         request = VisionRequest(
             system=SYSTEM,
             image=content,
@@ -158,4 +166,4 @@ async def read(spec: dict, data: bytes, *, provider=None) -> dict:
 
 
 async def test(spec: dict) -> None:
-    await make_provider(spec).test(spec.get("model") or "")
+    await (await asyncio.to_thread(make_provider, spec)).test(spec.get("model") or "")

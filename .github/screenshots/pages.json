@@ -6,6 +6,7 @@
   "global": [
     "frontend/src/App.vue",
     "frontend/src/main.js",
+    "frontend/src/icons.js",
     "frontend/src/router/",
     "frontend/index.html",
     "frontend/package.json",

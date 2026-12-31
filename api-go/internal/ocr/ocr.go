@@ -86,21 +86,11 @@ func NewClient(baseURL string) *Client {
 }
 
 func (c *Client) Read(ctx context.Context, spec ai.Spec, filename string, data []byte) (*Reading, error) {
-	body := &bytes.Buffer{}
-	w := multipart.NewWriter(body)
-	part, err := w.CreateFormFile("file", filename)
-	if err != nil {
-		return nil, err
-	}
-	part.Write(data)
 	specJSON, _ := json.Marshal(spec)
-	w.WriteField("spec", string(specJSON))
-	w.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/read", body)
+	req, err := fileRequest(ctx, c.BaseURL+"/v1/read", filename, data, map[string]string{"spec": string(specJSON)})
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, &WorkerError{Class: "worker_unreachable"}
@@ -122,6 +112,54 @@ func (c *Client) Read(ctx context.Context, spec ai.Spec, filename string, data [
 		return nil, &WorkerError{Class: "malformed_response"}
 	}
 	return &r, nil
+}
+
+// fileRequest is a multipart POST of data and fields. data is sent from where
+// it is: copying a 20 MB receipt into the body would double what an upload
+// needs.
+func fileRequest(ctx context.Context, url, filename string, data []byte, fields map[string]string) (*http.Request, error) {
+	form := &bytes.Buffer{}
+	w := multipart.NewWriter(form)
+	if _, err := w.CreateFormFile("file", filename); err != nil {
+		return nil, err
+	}
+	at := form.Len() // data belongs here
+	for k, v := range fields {
+		w.WriteField(k, v)
+	}
+	w.Close()
+	head, tail := form.Bytes()[:at], form.Bytes()[at:]
+	body := func() (io.ReadCloser, error) {
+		return io.NopCloser(io.MultiReader(bytes.NewReader(head), bytes.NewReader(data), bytes.NewReader(tail))), nil
+	}
+	first, _ := body()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, first)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = int64(form.Len() + len(data))
+	req.GetBody = body // lets the client retry on a connection that had gone
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	return req, nil
+}
+
+// Preview returns a small JPEG of a receipt photo of size bytes.
+func (c *Client) Preview(ctx context.Context, photo io.Reader, size int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/preview", photo)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, &WorkerError{Class: "worker_unreachable"}
+	}
+	defer resp.Body.Close()
+	small, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.HasPrefix(small, []byte{0xFF, 0xD8, 0xFF}) {
+		return nil, &WorkerError{Class: "no_preview", Status: resp.StatusCode}
+	}
+	return small, nil
 }
 
 // Test checks a key and model without reading anything.
