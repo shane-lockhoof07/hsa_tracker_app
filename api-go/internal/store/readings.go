@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"hsa-app/internal/money"
 )
 
 // Reading is the part of an extraction a person compares and labels.
@@ -41,13 +44,20 @@ type Extraction struct {
 
 // AddExtraction stores the next version of a receipt's reading.
 func (s Store) AddExtraction(ctx context.Context, e *Extraction) error {
-	body, _ := json.Marshal(e.Result)
-	e.CreatedAt = time.Now().UTC()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := addExtraction(ctx, tx, e); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func addExtraction(ctx context.Context, tx *sql.Tx, e *Extraction) error {
+	body, _ := json.Marshal(e.Result)
+	e.CreatedAt = time.Now().UTC()
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) + 1 FROM extractions WHERE receipt_id = ?`,
 		e.ReceiptID).Scan(&e.Version); err != nil {
 		return err
@@ -60,6 +70,60 @@ func (s Store) AddExtraction(ctx context.Context, e *Extraction) error {
 		return err
 	}
 	e.ID, _ = res.LastInsertId()
+	return nil
+}
+
+// Outcome is what a new reading does to its receipt.
+type Outcome int
+
+const (
+	Keep    Outcome = iota // nothing: the reading is only kept
+	Agree                  // the receipt's values now come from this reading
+	Suggest                // attach it for a person to accept or dismiss
+	Take                   // its values replace the receipt's
+)
+
+// Reconcile stores a reading made after upload and applies it. decide gets the
+// receipt as it is now, not as it was before the reading, and fills in
+// e.Result. For Take it also returns where the file is. It all happens in one
+// write transaction, so nothing a person saves can fall in between, and only
+// the fields an outcome is about are written: never used or deleted_at.
+func (s Store) Reconcile(ctx context.Context, e *Extraction, decide func(now Receipt) (Outcome, string)) error {
+	tx, err := s.DB.BeginTx(ctx, nil) // BEGIN IMMEDIATE, see db.Open
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now, err := scan(tx.QueryRowContext(ctx, `SELECT `+cols+` FROM receipts WHERE id = ?`, e.ReceiptID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	outcome, path := decide(now)
+	if err := addExtraction(ctx, tx, e); err != nil {
+		return err
+	}
+	switch outcome {
+	case Agree:
+		_, err = tx.ExecContext(ctx, `UPDATE receipts SET extraction_id = ?, confidence = ?,
+			needs_review = CASE WHEN review_reason = 'low_confidence' THEN 0 ELSE needs_review END,
+			review_reason = NULLIF(review_reason, 'low_confidence') WHERE id = ?`,
+			e.ID, e.Result.Confidence, e.ReceiptID)
+	case Suggest:
+		body, _ := json.Marshal(e.Result)
+		_, err = tx.ExecContext(ctx, `UPDATE receipts SET suggestion = ?, needs_review = 1,
+			review_reason = 'suggestion' WHERE id = ?`, string(body), e.ReceiptID)
+	case Take:
+		total, _ := money.FromFloat(e.Result.Total)
+		_, err = tx.ExecContext(ctx, `UPDATE receipts SET vendor = ?, total_cents = ?, date = ?, hsa_status = ?,
+			image_path = ?, extraction_id = ?, confidence = ?, needs_review = 1, review_reason = 'refined' WHERE id = ?`,
+			e.Result.Vendor, total, e.Result.Date, e.Result.Status, path, e.ID, e.Result.Confidence, e.ReceiptID)
+	}
+	if err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

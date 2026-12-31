@@ -52,6 +52,8 @@ type Receipt struct {
 	Suggestion   *string    // JSON: what the overnight pass would change
 	ExtractionID *int64     // the reading the current values came from
 	Confidence   *float64
+
+	loadedPath string // ImagePath as read from the database; see Update
 }
 
 // Qualified is derived from the status, never stored separately.
@@ -121,6 +123,7 @@ func scan(row scanner) (Receipt, error) {
 	if t := parseTime(sql.NullString{String: created, Valid: true}); t != nil {
 		r.CreatedAt = *t
 	}
+	r.loadedPath = r.ImagePath
 	return r, nil
 }
 
@@ -227,13 +230,17 @@ func (s Store) Create(ctx context.Context, r *Receipt) error {
 	return err
 }
 
-// Update writes every editable field of r.
+// Update saves what a person changed. LockedAt is saved in the same statement
+// (the first one stays), so the overnight pass can't come in between. The path
+// is only written if the caller moved the file: the pass may have moved it to
+// another year since r was read.
 func (s Store) Update(ctx context.Context, r Receipt) error {
 	res, err := s.DB.ExecContext(ctx, `UPDATE receipts SET vendor = ?, total_cents = ?, date = ?,
-		hsa_status = ?, used = ?, used_date = ?, use_reason = ?, image_path = ?, deleted_at = ?
-		WHERE id = ?`,
+		hsa_status = ?, used = ?, used_date = ?, use_reason = ?,
+		image_path = CASE WHEN ? THEN ? ELSE image_path END, deleted_at = ?,
+		locked_at = COALESCE(locked_at, ?) WHERE id = ?`,
 		r.Vendor, r.Total, r.Date, r.Status, boolInt(r.Used), fmtTime(r.UsedDate), r.UseReason,
-		r.ImagePath, fmtTime(r.DeletedAt), r.ID)
+		r.ImagePath != r.loadedPath, r.ImagePath, fmtTime(r.DeletedAt), fmtTime(r.LockedAt), r.ID)
 	if err != nil {
 		return err
 	}
